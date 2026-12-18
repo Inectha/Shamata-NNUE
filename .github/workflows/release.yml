@@ -200,7 +200,7 @@ jobs:
           echo "ASSET_FILE=${OUT_FILE}" >> "$GITHUB_ENV"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.label }}
           path: ${{ env.ASSET_FILE }}
