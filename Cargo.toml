@@ -11,7 +11,7 @@ lichess = ["dep:ureq", "dep:native-tls", "dep:serde", "dep:serde_json", "dep:tom
 [dependencies]
 shakmaty = "0.30"
 shakmaty-syzygy = "0.28"
-ureq = { version = "2.10", optional = true, default-features = false, features = ["native-tls", "json", "gzip"] }
+ureq = { version = "3.6", optional = true, default-features = false, features = ["native-tls", "json", "gzip"] }
 # Pin 0.2.14 so schannel 0.1.27 / windows-sys 0.59 compiles on windows-gnu without dlltool.exe
 native-tls = { version = "=0.2.14", optional = true }
 serde = { version = "1.0", optional = true, features = ["derive"] }
