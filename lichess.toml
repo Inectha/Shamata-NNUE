@@ -1,0 +1,91 @@
+# ==============================================================================
+# Shamata NNUE Native Lichess Bot Configuration (shamata_lichess.exe)
+# ==============================================================================
+# SECURITY: Never commit your personal Lichess API token to Git!
+# Recommended: set the environment variable `LICHESS_TOKEN` (`bot:play` scope):
+#   PowerShell: $env:LICHESS_TOKEN = "<your-lichess-bot-token>"
+# Or create an untracked `lichess.local.toml` next to `lichess.toml` containing:
+#   token = "<your-lichess-bot-token>"
+# ==============================================================================
+
+# Optional token override (leave empty in git; use LICHESS_TOKEN or lichess.local.toml)
+token = ""
+
+# Lichess API & Cloud 7-piece Syzygy endpoints
+lichess_url = "https://lichess.org"
+cloud_tablebase_url = "https://tablebase.lichess.ovh/standard"
+
+# ------------------------------------------------------------------------------
+# Engine, NNUE & HumanGM Settings
+# ------------------------------------------------------------------------------
+# Set to "<embedded>" to use the compile-time embedded network, or a path to a .nnue file
+eval_file = "nets/gen9_p26.nnue"
+threads = 10
+hash_mb = 1024
+move_overhead_ms = 120
+ponder = true
+verbose_uci = false
+
+# Engine Strength / HumanGM Settings (`auto_mode_by_opponent = true` switches automatically: HumanGM vs humans, Objective vs BOTs)
+human_mode = true
+auto_mode_by_opponent = true
+style = "Balanced"           # "Balanced", "Attack", "Defense", or "Practical"
+time_pressure = 0            # 0 = automatic `auto_tp` from Lichess clock (capped <= 35% at full GM strength)
+sparring_focus = "Normal"    # "Normal", "TestDefense", "TestEndgame", or "TestTactics"
+limit_strength = false       # Keep false for full GM strength
+elo = 2750                   # Only active when limit_strength = true (800..3000)
+
+# ------------------------------------------------------------------------------
+# Hybrid Opening Book & Endgame Tablebases (Local 3-5 piece + Cloud 6-7 piece)
+# ------------------------------------------------------------------------------
+own_book = true
+book_file = "books/gm2001.bin"
+book_best_only = true        # true = highest-weight GM mainline only (avoids speculative side-lines like 7. g4)
+
+syzygy_path = "../Shamata Chess Engine/syzygy"
+cloud_tablebase = true
+cloud_tablebase_max_pieces = 7
+cloud_tablebase_timeout_ms = 800
+
+# ------------------------------------------------------------------------------
+# Matchmaking & Challenge Filters (1 active game at a time for 100% CPU/TT focus)
+# ------------------------------------------------------------------------------
+accept_variants = ["standard"]
+min_initial_sec = 60         # Accept from 1+0 Bullet upwards (initial >= 60s or estimated >= 60s)
+min_estimated_sec = 60       # Estimated duration = initial + 40 * increment (no Ultra/Hyperbullet)
+max_initial_sec = 3600       # Up to 60m Classical
+allow_correspondence = false # Prevent multi-day games blocking the 1-game slot
+accept_rated = true
+accept_casual = true
+accept_humans = true
+accept_bots = true
+max_challenger_rating = 0    # Optional static Elo cap (0 = disabled)
+max_rating_diff = 200        # Dynamic cap: decline BOTs outside +/-200 Elo and humans >+200 above ShamataBot (0 = off)
+
+# Proactive Auto-Matchmaker: enabled to challenge online bots within +/- Elo range when idle
+auto_challenge_bots = true
+auto_challenge_idle_sec = 20                     # Seconds idle before looking for an opponent
+auto_challenge_interval_sec = 35                 # Minimum seconds between outgoing challenge attempts
+auto_challenge_rating_range = 150                # Target bots within +/- Elo of ShamataBot (hard-capped at max_rating_diff)
+auto_challenge_rated = true                      # Send rated challenges
+auto_challenge_time_controls = ["180+2", "300+3"] # Cycles 3+2 (180+2) and 5+3 (300+3) Blitz (seconds+increment)
+
+# ------------------------------------------------------------------------------
+# GM Etiquette & Chat
+# ------------------------------------------------------------------------------
+greeting = true
+greeting_message = "Hello! I'm Shamata NNUE {version} — Rust NNUE engine ({mode} mode, GM sparring). Good luck & have fun!"
+
+abort_unstarted_sec = 45     # Auto-abort if opponent hasn't made their first move within 45s
+draw_accept_min_move = 20    # Consider draw offers starting from move 20
+draw_accept_max_cp = 0       # Only accept draw offers when Shamata's evaluation is <= 0 cp
+
+allow_resign = false         # Never resign by default
+resign_min_move = 25
+resign_threshold_cp = 900    # Only used if allow_resign = true (eval <= -900 cp)
+resign_consecutive_moves = 3
+
+# ------------------------------------------------------------------------------
+# Persistent Telemetry & Feedback Loop (Engine Output + Structured JSONL)
+# ------------------------------------------------------------------------------
+log_dir = "data/lichess_games" # Auto-writes engine_output.log & telemetry.jsonl (empty "" = off)

@@ -1,0 +1,31 @@
+[package]
+name = "shamata"
+version = "0.1.0-rc.1"
+edition = "2021"
+description = "Shamata NNUE - Original UCI chess engine combining CCRL-grade search, NNUE evaluation, and human-like practicality."
+
+[features]
+scalar-nnue = []
+lichess = ["dep:ureq", "dep:native-tls", "dep:serde", "dep:serde_json", "dep:toml"]
+
+[dependencies]
+shakmaty = "0.30"
+shakmaty-syzygy = "0.28"
+ureq = { version = "2.10", optional = true, default-features = false, features = ["native-tls", "json", "gzip"] }
+# Pin 0.2.14 so schannel 0.1.27 / windows-sys 0.59 compiles on windows-gnu without dlltool.exe
+native-tls = { version = "=0.2.14", optional = true }
+serde = { version = "1.0", optional = true, features = ["derive"] }
+serde_json = { version = "1.0", optional = true }
+toml = { version = "0.8", optional = true }
+
+[[bin]]
+name = "shamata_lichess"
+path = "src/bin/shamata_lichess.rs"
+required-features = ["lichess"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

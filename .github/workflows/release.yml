@@ -1,0 +1,235 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+    paths:
+      - 'Cargo.toml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag override (optional, defaults to v<Cargo.toml version>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    name: Detect Version Bump / Tag
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.detect.outputs.should_release }}
+      release_tag: ${{ steps.detect.outputs.release_tag }}
+      release_ver: ${{ steps.detect.outputs.release_ver }}
+      is_prerelease: ${{ steps.detect.outputs.is_prerelease }}
+    steps:
+      - name: Checkout repository (with history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Determine whether to build & release
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          extract_ver() {
+            grep -m1 -E '^version\s*=\s*"[^"]+"' "$1" | sed -E 's/^version\s*=\s*"([^"]+)".*/\1/'
+          }
+
+          CARGO_VER="$(extract_ver Cargo.toml)"
+          if [ -z "$CARGO_VER" ]; then
+            echo "Could not parse version from Cargo.toml" >&2
+            exit 1
+          fi
+
+          SHOULD="false"
+          TAG="v${CARGO_VER}"
+          VER="${CARGO_VER}"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            INPUT_TAG="${{ inputs.tag }}"
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="$INPUT_TAG"
+              VER="${TAG#v}"
+            fi
+            SHOULD="true"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            VER="${TAG#v}"
+            if [[ "$VER" != "$CARGO_VER" && "$VER" != "$CARGO_VER"-* ]]; then
+              echo "Tag version '$VER' does not match Cargo.toml version '$CARGO_VER'" >&2
+              exit 1
+            fi
+            SHOULD="true"
+          else
+            # Push to main touching Cargo.toml: release automatically when version changed!
+            if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              PREV_VER="$(git show HEAD~1:Cargo.toml | grep -m1 -E '^version\s*=\s*"[^"]+"' | sed -E 's/^version\s*=\s*"([^"]+)".*/\1/' || true)"
+            else
+              PREV_VER=""
+            fi
+            if [ "$CARGO_VER" != "$PREV_VER" ]; then
+              echo "Version bump detected: '${PREV_VER:-<none>}' -> '${CARGO_VER}'"
+              SHOULD="true"
+            else
+              echo "Cargo.toml modified without version bump (${CARGO_VER}); skipping release."
+              SHOULD="false"
+            fi
+          fi
+
+          IS_PRE="false"
+          if [[ "$TAG" =~ -(rc|alpha|beta|pre|dev) ]]; then
+            IS_PRE="true"
+          fi
+
+          echo "should_release=${SHOULD}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+
+          echo "Detected: should_release=${SHOULD}, tag=${TAG}, ver=${VER}, prerelease=${IS_PRE}"
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64-avx2
+            os: windows-latest
+            rustflags: "-C target-cpu=x86-64-v3"
+            artifact_suffix: "Windows-x64-avx2"
+            ext: ".exe"
+            build_lichess: true
+            archive: "zip"
+          - label: windows-x64-portable
+            os: windows-latest
+            rustflags: "-C target-cpu=x86-64"
+            artifact_suffix: "Windows-x64"
+            ext: ".exe"
+            build_lichess: true
+            archive: "zip"
+          - label: linux-x64
+            os: ubuntu-latest
+            rustflags: "-C target-cpu=x86-64"
+            artifact_suffix: "Linux-x64"
+            ext: ""
+            build_lichess: false
+            archive: "tar.gz"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.label }}
+
+      - name: Build release binaries
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo build --release --bin shamata
+          if [ "${{ matrix.build_lichess }}" = "true" ]; then
+            cargo build --release --features lichess --bin shamata_lichess
+          fi
+        shell: bash
+
+      - name: Smoke-test UCI handshake
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/release/shamata${{ matrix.ext }}"
+          OUT="$(printf "uci\nisready\nquit\n" | "./$BIN")"
+          echo "$OUT" | grep -q "^id name Shamata NNUE "
+          echo "$OUT" | grep -q "^uciok$"
+          echo "$OUT" | grep -q "^readyok$"
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.check-version.outputs.release_ver }}"
+          $suffix = "${{ matrix.artifact_suffix }}"
+          $dist = "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "target\release\shamata.exe" "$dist\shamata-$ver.exe" -Force
+          Copy-Item "target\release\shamata.exe" "$dist\shamata.exe" -Force
+          if (Test-Path "target\release\shamata_lichess.exe") {
+            Copy-Item "target\release\shamata_lichess.exe" "$dist\shamata_lichess.exe" -Force
+            Copy-Item "lichess.toml" "$dist\lichess.toml" -Force
+          }
+          Copy-Item "README.md" "$dist\README.md" -Force
+          Copy-Item "CHANGELOG.md" "$dist\CHANGELOG.md" -Force
+          Copy-Item "LICENSE" "$dist\LICENSE" -Force
+          New-Item -ItemType Directory -Force -Path "$dist\Docs" | Out-Null
+          Copy-Item "Docs\NNUE_SPEC.md" "$dist\Docs\NNUE_SPEC.md" -Force
+          $outFile = "Shamata-NNUE-$ver-$suffix.zip"
+          Compress-Archive -Path "$dist\*" -DestinationPath $outFile -Force
+          "ASSET_FILE=$outFile" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Package Linux archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.check-version.outputs.release_ver }}"
+          SUFFIX="${{ matrix.artifact_suffix }}"
+          DIST="Shamata-NNUE-${VER}-${SUFFIX}"
+          mkdir -p "${DIST}/Docs"
+          cp target/release/shamata "${DIST}/shamata-${VER}"
+          cp target/release/shamata "${DIST}/shamata"
+          chmod +x "${DIST}/shamata-${VER}" "${DIST}/shamata"
+          cp README.md CHANGELOG.md LICENSE "${DIST}/"
+          cp Docs/NNUE_SPEC.md "${DIST}/Docs/NNUE_SPEC.md"
+          OUT_FILE="${DIST}.tar.gz"
+          tar -czf "${OUT_FILE}" "${DIST}"
+          echo "ASSET_FILE=${OUT_FILE}" >> "$GITHUB_ENV"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: ${{ env.ASSET_FILE }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [check-version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          ls -la
+          sha256sum Shamata-NNUE-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check-version.outputs.release_tag }}
+          name: "Shamata NNUE ${{ needs.check-version.outputs.release_tag }}"
+          prerelease: ${{ needs.check-version.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.check-version.outputs.is_prerelease != 'true' && 'true' || 'false' }}
+          generate_release_notes: true
+          files: release-assets/*

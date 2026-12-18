@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a search, NNUE, HumanMode, broadcast telemetry, or tooling improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Opportunity
+      description: What Elo gain, practicality improvement, or workflow benefit does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the design and how it respects Shamata NNUE's atomic-patch & zero-bloat principles.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation Plan
+      description: e.g. bench 9 1 signature check, fastchess SPRT [0, 10], or unit tests.

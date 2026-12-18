@@ -1,0 +1,32 @@
+name: Bug Report
+description: Report a bug, crash, illegal move, or UCI/Lichess issue in Shamata NNUE
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Shamata NNUE Version / Tag
+      placeholder: "e.g. v0.1.0-rc.1 (Windows x64 AVX2)"
+    validations:
+      required: true
+  - type: input
+    id: gui
+    attributes:
+      label: Chess GUI / Environment
+      placeholder: "e.g. Windows 11, En Croissant / Arena / fastchess / Lichess Bot"
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps / FEN / UCI Log
+      description: Paste the FEN, UCI options (`EvalFile`, `Threads`, `Hash`, `HumanMode`), and relevant output.
+      render: text
+    validations:
+      required: true

@@ -1,0 +1,1005 @@
+//! Non-blocking Universal Chess Interface (UCI) protocol handler for Shamata
+//! with Multi-Core Lazy SMP (`Threads`), instant `stop`, `UCI_ShowWDL`,
+//! live `go infinite` broadcast updates, and `BroadcastJson` telemetry.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use crate::board::Board;
+use crate::book::probe_book_move;
+use crate::human::{compute_objective_wdl, decide_human_move, HumanConfig, HumanDecision};
+use crate::movegen::perft;
+use crate::search::{run_parallel_search, SearchLimits, SearchPool, SearchResult, MAX_DEPTH};
+use crate::syzygy::SyzygyTablebase;
+use crate::tt::TranspositionTable;
+use crate::types::{Color, Move};
+
+#[derive(Clone, Debug)]
+pub struct EngineOptions {
+    pub hash_mb: usize,
+    pub threads: usize,
+    pub multi_pv: usize,
+    pub own_book: bool,
+    pub book_file: String,
+    pub syzygy_path: String,
+    pub eval_file: String,
+    pub telemetry_log: String,
+    pub human: HumanConfig,
+}
+
+impl Default for EngineOptions {
+    fn default() -> Self {
+        Self {
+            hash_mb: 64,
+            threads: 1,
+            multi_pv: 1,
+            own_book: false,
+            book_file: "books/gm2001.bin".to_string(),
+            syzygy_path: "syzygy".to_string(),
+            eval_file: "<embedded>".to_string(),
+            telemetry_log: String::new(),
+            human: HumanConfig::default(),
+        }
+    }
+}
+
+fn stop_and_join(stop_flag: &Arc<AtomicBool>, handle: &mut Option<JoinHandle<()>>) {
+    if let Some(h) = handle.take() {
+        stop_flag.store(true, Ordering::Relaxed);
+        let _ = h.join();
+    }
+}
+
+fn wait_for_join(handle: &mut Option<JoinHandle<()>>) {
+    if let Some(h) = handle.take() {
+        let _ = h.join();
+    }
+}
+
+/// Resolves the final UCI `bestmove` and runs Studio / `SHAMATA_JSON` telemetry when active.
+/// When `HumanMode = false` (`!human_cfg.is_active()`) and `BroadcastJson = true`, emits the full
+/// Studio analysis & `SHAMATA_JSON` while keeping `bestmove` strictly equal to `result.best_move`.
+pub fn resolve_post_search_move(
+    search_board: &Board,
+    result: &SearchResult,
+    tt: &TranspositionTable,
+    human_cfg: &HumanConfig,
+) -> (Move, Option<HumanDecision>) {
+    if human_cfg.is_active() {
+        let mut eval_board = search_board.clone();
+        let decision = decide_human_move(&mut eval_board, result, tt, human_cfg, false);
+        let chosen = decision.chosen_move;
+        (chosen, Some(decision))
+    } else if human_cfg.wants_studio_telemetry() {
+        let mut eval_board = search_board.clone();
+        let decision = decide_human_move(&mut eval_board, result, tt, human_cfg, false);
+        (result.best_move, Some(decision))
+    } else {
+        (result.best_move, None)
+    }
+}
+
+fn resolve_resource_path(raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.exists() || p.is_absolute() {
+        return p;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join(raw);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+    p
+}
+
+fn resolve_telemetry_log_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || std::env::var_os("SHAMATA_NO_LOG").is_some() {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_absolute() || PathBuf::from("data").exists() {
+        return Some(p);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return Some(dir.join(p));
+        }
+    }
+    Some(p)
+}
+
+const MAX_UCI_TELEMETRY_BYTES: u64 = 10 * 1024 * 1024;
+
+fn rotate_telemetry_log_if_needed(path: &std::path::Path, max_bytes: u64) {
+    let Ok(meta) = fs::metadata(path) else { return };
+    if meta.len() < max_bytes {
+        return;
+    }
+    let mut rotated = path.as_os_str().to_os_string();
+    rotated.push(".1");
+    let rotated_path = PathBuf::from(rotated);
+    let _ = fs::remove_file(&rotated_path);
+    let _ = fs::rename(path, &rotated_path);
+}
+
+fn append_uci_telemetry(
+    log_path: Option<&PathBuf>,
+    board: &Board,
+    result: &SearchResult,
+    final_move: Move,
+    human_cfg: &HumanConfig,
+    think_ms: u64,
+) {
+    let Some(path) = log_path else { return };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    rotate_telemetry_log_if_needed(path, MAX_UCI_TELEMETRY_BYTES);
+    let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let ts_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let fen = board.to_fen();
+    let uci = final_move.to_uci();
+    let best_uci = result.best_move.to_uci();
+    let pid = std::process::id();
+    // Format into a single buffer so concurrent UCI processes write each line in one OS append.
+    let line = format!(
+        "{{\"event\":\"move\",\"ts_unix\":{ts_unix},\"game_id\":\"uci-{pid}\",\"fullmove\":{},\"fen\":\"{fen}\",\"uci\":\"{uci}\",\"best_uci\":\"{best_uci}\",\"eval_cp\":{},\"depth\":{},\"nodes\":{},\"think_ms\":{},\"human_mode\":{},\"style\":\"{}\"}}\n",
+        board.fullmove,
+        result.score,
+        result.depth,
+        result.nodes,
+        think_ms,
+        human_cfg.human_mode,
+        human_cfg.style
+    );
+    let _ = f.write_all(line.as_bytes());
+}
+
+pub fn run_uci_loop() {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut board = Board::startpos();
+    let mut options = EngineOptions::default();
+    let mut tt = Arc::new(TranspositionTable::new(options.hash_mb));
+    let pool = Arc::new(Mutex::new(SearchPool::new(options.threads)));
+    let mut tb: Option<Arc<SyzygyTablebase>> =
+        SyzygyTablebase::load_dir(&resolve_resource_path(&options.syzygy_path).to_string_lossy())
+            .ok()
+            .map(Arc::new);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let ponder_flag = Arc::new(AtomicBool::new(false));
+    let mut search_handle: Option<JoinHandle<()>> = None;
+
+    for line in stdin.lock().lines() {
+        let Ok(raw) = line else { break };
+        let cmd = raw.trim_start_matches('\u{feff}').trim();
+        if cmd.is_empty() {
+            continue;
+        }
+
+        let mut tokens = cmd.split_whitespace();
+        let Some(first) = tokens.next() else { continue };
+
+        match first {
+            "uci" => {
+                println!(concat!("id name Shamata NNUE ", env!("CARGO_PKG_VERSION")));
+                println!("id author Shamata Project");
+                println!("option name Hash type spin default 64 min 1 max 2048");
+                println!("option name Threads type spin default 1 min 1 max 64");
+                println!("option name MultiPV type spin default 1 min 1 max 10");
+                println!("option name Ponder type check default true");
+                println!("option name EvalFile type string default <embedded>");
+                println!("option name OwnBook type check default false");
+                println!("option name BookFile type string default books/gm2001.bin");
+                println!("option name SyzygyPath type string default syzygy");
+                println!("option name TelemetryLog type string default <empty>");
+                println!("option name UCI_ShowWDL type check default false");
+                println!("option name UCI_LimitStrength type check default false");
+                println!("option name UCI_Elo type spin default 2000 min 800 max 3000");
+                println!("option name HumanMode type check default false");
+                println!("option name BroadcastJson type check default false");
+                println!(
+                    "option name Style type combo default Balanced var Balanced var Attack var Defense var Practical"
+                );
+                println!(
+                    "option name SparringFocus type combo default Normal var Normal var TestDefense var TestEndgame var TestTactics"
+                );
+                println!("option name TimePressure type spin default 0 min 0 max 100");
+                println!("uciok");
+            }
+            "isready" => {
+                println!("readyok");
+            }
+            "stop" => {
+                ponder_flag.store(false, Ordering::Relaxed);
+                stop_and_join(&stop_flag, &mut search_handle);
+            }
+            "ponderhit" => {
+                ponder_flag.store(false, Ordering::Relaxed);
+            }
+            "ucinewgame" => {
+                ponder_flag.store(false, Ordering::Relaxed);
+                stop_and_join(&stop_flag, &mut search_handle);
+                tt.clear();
+                if let Ok(mut p) = pool.lock() {
+                    p.clear();
+                }
+                board = Board::startpos();
+            }
+            "setoption" => {
+                stop_and_join(&stop_flag, &mut search_handle);
+                let prev_hash = options.hash_mb;
+                let prev_threads = options.threads;
+                let prev_syzygy = options.syzygy_path.clone();
+                let prev_eval_file = options.eval_file.clone();
+                parse_setoption(cmd, &mut options);
+                if options.hash_mb != prev_hash {
+                    tt = Arc::new(TranspositionTable::new(options.hash_mb));
+                }
+                if options.threads != prev_threads {
+                    if let Ok(mut p) = pool.lock() {
+                        p.set_threads(options.threads);
+                    }
+                }
+                if options.syzygy_path != prev_syzygy {
+                    tb = if options.syzygy_path.is_empty() {
+                        None
+                    } else {
+                        SyzygyTablebase::load_dir(
+                            &resolve_resource_path(&options.syzygy_path).to_string_lossy(),
+                        )
+                        .ok()
+                        .map(Arc::new)
+                    };
+                }
+                if options.eval_file != prev_eval_file {
+                    let load_res = if options.eval_file.eq_ignore_ascii_case("<embedded>") {
+                        crate::nnue::load_embedded_network()
+                    } else {
+                        let eval_path = resolve_resource_path(&options.eval_file);
+                        crate::nnue::load_network_from_path(&eval_path)
+                    };
+                    match load_res {
+                        Ok(net) => {
+                            tt.clear();
+                            println!(
+                                "info string Shamata NNUE loaded: {} ({})",
+                                net.name, options.eval_file
+                            );
+                        }
+                        Err(err) => {
+                            options.eval_file = prev_eval_file;
+                            println!(
+                                "info string Shamata NNUE EvalFile error ({err}); keeping active network"
+                            );
+                        }
+                    }
+                }
+            }
+            "position" => {
+                stop_and_join(&stop_flag, &mut search_handle);
+                parse_position(&mut board, tokens);
+            }
+            "go" => {
+                ponder_flag.store(false, Ordering::Relaxed);
+                stop_and_join(&stop_flag, &mut search_handle);
+                stop_flag.store(false, Ordering::Relaxed);
+
+                let (raw_limits, is_infinite, is_ponder, auto_tp) =
+                    parse_go(&board, &options, tokens);
+                if is_ponder {
+                    ponder_flag.store(true, Ordering::Relaxed);
+                }
+
+                // Probe Polyglot opening book immediately if OwnBook is enabled and not analyzing/pondering
+                if options.own_book && !is_infinite && !is_ponder && !options.human.limit_strength {
+                    let book_path = resolve_resource_path(&options.book_file);
+                    if let Some(book_mv) = probe_book_move(&book_path, &mut board, false) {
+                        println!(
+                            "info string Shamata Book: {} ({})",
+                            book_mv.to_uci(),
+                            options.book_file
+                        );
+                        println!("bestmove {}", book_mv.to_uci());
+                        let _ = stdout.flush();
+                        continue;
+                    }
+                }
+
+                // Probe Syzygy DTZ tables at the root for instant mathematically optimal endgame moves
+                if !is_infinite
+                    && !is_ponder
+                    && !options.human.limit_strength
+                    && !options.human.broadcast_json
+                {
+                    if let Some(ref tablebase) = tb {
+                        if let Some((tb_mv, tb_score)) = tablebase.probe_root_move(&mut board) {
+                            let wdl_str = if options.human.show_wdl {
+                                let (w, d, l) = if tb_score == 0 {
+                                    (0, 1000, 0)
+                                } else {
+                                    compute_objective_wdl(tb_score)
+                                };
+                                format!(" wdl {w} {d} {l}")
+                            } else {
+                                String::new()
+                            };
+                            println!(
+                                "info depth 1 score cp {tb_score}{wdl_str} nodes 1 time 1 pv {}",
+                                tb_mv.to_uci()
+                            );
+                            println!(
+                                "info string Shamata Syzygy TB exact move: {}",
+                                tb_mv.to_uci()
+                            );
+                            println!("bestmove {}", tb_mv.to_uci());
+                            let _ = stdout.flush();
+                            continue;
+                        }
+                    }
+                }
+
+                let mut human_cfg = options.human.clone();
+                if (human_cfg.human_mode || human_cfg.limit_strength)
+                    && human_cfg.time_pressure == 0
+                    && auto_tp > 0
+                {
+                    // Never let clock-based auto_tp cross the 40% threshold that caps search depth
+                    // (5-7 ply) and triggers softmax blunder sampling (especially in short-TC
+                    // UCI_LimitStrength calibration matches; explicit TimePressure option still applies).
+                    human_cfg.time_pressure = auto_tp.min(35);
+                }
+                let mut limits = human_cfg.adjust_limits(raw_limits);
+                limits.show_wdl = human_cfg.show_wdl;
+                limits.live_broadcast =
+                    (human_cfg.is_active() && is_infinite) || human_cfg.broadcast_json;
+                limits.ponder = if is_ponder {
+                    Some(ponder_flag.clone())
+                } else {
+                    None
+                };
+
+                let search_board = board.clone();
+                let tt_clone = tt.clone();
+                let tt_for_human = tt.clone();
+                let tb_clone = tb.clone();
+                let pool_clone = pool.clone();
+                let threads = options.threads;
+                let stop_clone = stop_flag.clone();
+                let ponder_clone = ponder_flag.clone();
+                let log_path_clone = resolve_telemetry_log_path(&options.telemetry_log);
+
+                search_handle = Some(thread::spawn(move || {
+                    let think_start = Instant::now();
+                    let live_ref = if limits.live_broadcast {
+                        Some(&human_cfg)
+                    } else {
+                        None
+                    };
+                    let result = {
+                        let mut p = pool_clone.lock().unwrap();
+                        p.search(
+                            &search_board,
+                            tt_clone,
+                            threads,
+                            limits,
+                            stop_clone.clone(),
+                            live_ref,
+                            tb_clone,
+                        )
+                    };
+
+                    // UCI rule: during `go ponder`, never send `bestmove` until `ponderhit` or `stop`!
+                    while is_ponder
+                        && ponder_clone.load(Ordering::Relaxed)
+                        && !stop_clone.load(Ordering::Relaxed)
+                    {
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+
+                    let (final_move, _) =
+                        resolve_post_search_move(&search_board, &result, &tt_for_human, &human_cfg);
+
+                    let think_ms = think_start.elapsed().as_millis() as u64;
+                    println!("bestmove {}", final_move.to_uci());
+                    let _ = io::stdout().flush();
+                    append_uci_telemetry(
+                        log_path_clone.as_ref(),
+                        &search_board,
+                        &result,
+                        final_move,
+                        &human_cfg,
+                        think_ms,
+                    );
+                }));
+            }
+            "bench" => {
+                stop_and_join(&stop_flag, &mut search_handle);
+                let depth = tokens
+                    .next()
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .unwrap_or(9);
+                run_bench(depth, options.threads);
+            }
+            "perft" => {
+                stop_and_join(&stop_flag, &mut search_handle);
+                let depth = tokens
+                    .next()
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .unwrap_or(4);
+                let start = Instant::now();
+                let nodes = perft(&mut board, depth);
+                let elapsed_ms = start.elapsed().as_millis().max(1);
+                println!("perft({depth}) = {nodes} nodes in {elapsed_ms} ms");
+            }
+            "quit" => {
+                stop_and_join(&stop_flag, &mut search_handle);
+                break;
+            }
+            _ => {}
+        }
+        let _ = stdout.flush();
+    }
+
+    // If stdin reaches EOF without an explicit `quit`/`stop`, allow any active finite search to complete
+    wait_for_join(&mut search_handle);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveBudget {
+    pub soft_ms: u64,
+    pub hard_ms: u64,
+    pub auto_tp: u8,
+}
+
+/// Computes `(soft_ms, hard_ms, auto_tp)` with phase-aware `movestogo`, opening/early-middlegame
+/// damping, clock-balance scaling against the opponent, and a `2.0x` hard cap.
+pub fn compute_move_budget(
+    our_time_ms: u64,
+    opp_time_ms: Option<u64>,
+    our_inc_ms: u64,
+    move_overhead_ms: u64,
+    movestogo: Option<u64>,
+    fullmove: u16,
+) -> MoveBudget {
+    let mtg = movestogo
+        .unwrap_or(match fullmove {
+            0..=8 => 45,
+            9..=12 => 40,
+            13..=20 => 36,
+            21..=35 => 32,
+            _ => 32,
+        })
+        .max(1);
+
+    let usable = our_time_ms.saturating_sub(move_overhead_ms);
+    let raw_inc = (our_inc_ms * 3) / 4;
+    let inc_contrib = if usable < 5_000 {
+        raw_inc.min(usable / 4)
+    } else if usable < 15_000 {
+        raw_inc.min(usable / 2)
+    } else {
+        raw_inc
+    };
+    let base = usable / mtg + inc_contrib;
+
+    // Step 2: Damp opening and early middlegame when no explicit UCI movestogo is given.
+    let phase_pct: u64 = if movestogo.is_some() {
+        100
+    } else {
+        match fullmove {
+            0..=6 => 65,
+            7..=10 => 75,
+            11..=16 => 88,
+            17..=22 => 95,
+            _ => 100,
+        }
+    };
+
+    // Step 3: Clock-balance scaling relative to opponent's remaining time (70%..=115%).
+    let clock_pct: u64 = match opp_time_ms {
+        Some(opp) if opp > 0 && our_time_ms < opp => {
+            let ratio_pct = (our_time_ms.saturating_mul(100) / opp).min(100);
+            70 + (ratio_pct.saturating_sub(40) * 30) / 60
+        }
+        Some(opp) if opp > 0 && our_time_ms > opp => {
+            let ahead_pct = ((our_time_ms - opp).saturating_mul(100) / opp).min(100);
+            100 + (ahead_pct * 15) / 100
+        }
+        _ => 100,
+    };
+
+    let scaled_base = (base.saturating_mul(phase_pct) / 100).saturating_mul(clock_pct) / 100;
+    let soft_cap = if our_time_ms < 5_000 {
+        (usable / 4).max(15)
+    } else {
+        (usable / 2).max(15)
+    };
+    let soft_ms = scaled_base.clamp(15, soft_cap);
+    let hard_cap = if our_time_ms < 5_000 {
+        (usable / 2).max(soft_ms)
+    } else if our_time_ms < 15_000 {
+        (usable * 3 / 5).max(soft_ms)
+    } else {
+        (usable * 4 / 5).max(soft_ms)
+    };
+    let hard_ms = (scaled_base * 2).clamp(soft_ms, hard_cap);
+
+    let base_tp: u8 = if our_time_ms < 10_000 {
+        85
+    } else if our_time_ms < 30_000 {
+        65
+    } else if our_time_ms < 60_000 {
+        45
+    } else if our_time_ms < 180_000 {
+        20
+    } else {
+        0
+    };
+    let rel_bonus: u8 = match opp_time_ms {
+        Some(opp) if our_time_ms > 0 && opp > our_time_ms.saturating_mul(3) => 15,
+        _ => 0,
+    };
+    let auto_tp = base_tp.saturating_add(rel_bonus).min(100);
+
+    MoveBudget {
+        soft_ms,
+        hard_ms,
+        auto_tp,
+    }
+}
+
+fn parse_go<'a>(
+    board: &Board,
+    options: &EngineOptions,
+    mut tokens: impl Iterator<Item = &'a str>,
+) -> (SearchLimits, bool, bool, u8) {
+    let mut depth: Option<u8> = None;
+    let mut movetime: Option<u64> = None;
+    let mut wtime: Option<u64> = None;
+    let mut btime: Option<u64> = None;
+    let mut winc: u64 = 0;
+    let mut binc: u64 = 0;
+    let mut movestogo: Option<u64> = None;
+    let mut max_nodes: Option<u64> = None;
+    let mut infinite = false;
+    let mut ponder = false;
+
+    while let Some(tok) = tokens.next() {
+        match tok {
+            "depth" => depth = tokens.next().and_then(|s| s.parse().ok()),
+            "movetime" => movetime = tokens.next().and_then(|s| s.parse().ok()),
+            "wtime" => wtime = tokens.next().and_then(|s| s.parse().ok()),
+            "btime" => btime = tokens.next().and_then(|s| s.parse().ok()),
+            "winc" => winc = tokens.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+            "binc" => binc = tokens.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+            "movestogo" => movestogo = tokens.next().and_then(|s| s.parse().ok()),
+            "nodes" => max_nodes = tokens.next().and_then(|s| s.parse().ok()),
+            "infinite" => infinite = true,
+            "ponder" => ponder = true,
+            _ => {}
+        }
+    }
+
+    let (our_time, opp_time, our_inc) = match board.side {
+        Color::White => (wtime, btime, winc),
+        Color::Black => (btime, wtime, binc),
+    };
+
+    let (soft_time_ms, hard_time_ms, auto_tp) = if let Some(mt) = movetime {
+        let safe = mt.saturating_sub(15).max(10);
+        (None, Some(safe), 0)
+    } else if infinite || depth.is_some() || max_nodes.is_some() {
+        (None, None, 0)
+    } else if let Some(t) = our_time {
+        let budget = compute_move_budget(t, opp_time, our_inc, 30, movestogo, board.fullmove);
+        (Some(budget.soft_ms), Some(budget.hard_ms), budget.auto_tp)
+    } else {
+        (Some(1000), Some(2000), 0)
+    };
+
+    (
+        SearchLimits {
+            max_depth: depth.unwrap_or(MAX_DEPTH).clamp(1, MAX_DEPTH),
+            soft_time_ms,
+            hard_time_ms,
+            max_nodes,
+            multi_pv: options.multi_pv,
+            emit_info: true,
+            show_wdl: options.human.show_wdl,
+            live_broadcast: false,
+            ponder: None,
+            ponder_budget: None,
+        },
+        infinite,
+        ponder,
+        auto_tp,
+    )
+}
+
+fn parse_setoption(cmd: &str, options: &mut EngineOptions) {
+    let Some(name_pos) = cmd.find("name ") else {
+        return;
+    };
+    let rest = &cmd[name_pos + 5..];
+    let (name, value) = if let Some(val_pos) = rest.find(" value ") {
+        (rest[..val_pos].trim(), rest[val_pos + 7..].trim())
+    } else {
+        (rest.trim(), "")
+    };
+
+    match name {
+        "Hash" => {
+            if let Ok(mb) = value.parse::<usize>() {
+                options.hash_mb = mb.clamp(1, 2048);
+            }
+        }
+        "Threads" => {
+            if let Ok(t) = value.parse::<usize>() {
+                options.threads = t.clamp(1, 64);
+            }
+        }
+        "MultiPV" => {
+            if let Ok(mpv) = value.parse::<usize>() {
+                options.multi_pv = mpv.clamp(1, 10);
+            }
+        }
+        "OwnBook" => options.own_book = value == "true",
+        "BookFile" => {
+            if !value.is_empty() {
+                options.book_file = value.to_string();
+            }
+        }
+        "SyzygyPath" => {
+            if value != "<empty>" {
+                options.syzygy_path = value.to_string();
+            }
+        }
+        "EvalFile" => {
+            if value.is_empty() || value.eq_ignore_ascii_case("<empty>") {
+                options.eval_file = "<embedded>".to_string();
+            } else {
+                options.eval_file = value.to_string();
+            }
+        }
+        "TelemetryLog" => {
+            options.telemetry_log = if value == "<empty>" {
+                String::new()
+            } else {
+                value.to_string()
+            };
+        }
+        "UCI_ShowWDL" => options.human.show_wdl = value.eq_ignore_ascii_case("true"),
+        "UCI_LimitStrength" => options.human.limit_strength = value == "true",
+        "UCI_Elo" => {
+            if let Ok(elo) = value.parse::<u16>() {
+                options.human.elo = elo.clamp(800, 3000);
+            }
+        }
+        "HumanMode" => options.human.human_mode = value == "true",
+        "BroadcastJson" => options.human.broadcast_json = value == "true",
+        "Style" => options.human.style = value.to_string(),
+        "SparringFocus" => options.human.sparring_focus = value.to_string(),
+        "TimePressure" => {
+            if let Ok(tp) = value.parse::<u8>() {
+                options.human.time_pressure = tp.clamp(0, 100);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_position<'a>(board: &mut Board, mut tokens: impl Iterator<Item = &'a str>) {
+    let Some(kind) = tokens.next() else { return };
+    match kind {
+        "startpos" => {
+            *board = Board::startpos();
+            if let Some("moves") = tokens.next() {
+                apply_moves(board, &mut tokens);
+            }
+        }
+        "fen" => {
+            let mut fen_parts = Vec::with_capacity(6);
+            let mut has_moves = false;
+            for tok in tokens.by_ref() {
+                if tok == "moves" {
+                    has_moves = true;
+                    break;
+                }
+                fen_parts.push(tok);
+            }
+            if let Ok(b) = Board::from_fen(&fen_parts.join(" ")) {
+                *board = b;
+                if has_moves {
+                    apply_moves(board, &mut tokens);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_moves<'a>(board: &mut Board, tokens: &mut impl Iterator<Item = &'a str>) {
+    for mv_str in tokens {
+        if let Some(mv) = board.parse_uci_move(mv_str) {
+            let _ = board.make_move(mv);
+        }
+    }
+}
+
+pub fn run_bench(depth: u8, threads: usize) {
+    const BENCH_FENS: [&str; 32] = [
+        // 1-8: Classical & modern openings
+        Board::START_FEN,
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQK2R w KQkq - 2 6",
+        "r1bqk2r/2ppbppp/p1n2n2/1p2p3/4P3/1B3N2/PPPP1PPP/RNBQR1K1 b kq - 1 7",
+        "rnbqkb1r/1p2pppp/p2p1n2/8/3NP3/2N1B3/PPP2PPP/R2QKB1R b KQkq - 1 6",
+        "r1bqk2r/pp1nbppp/2p1pn2/3p4/2PP4/2N1PN2/PP2BPPP/R1BQ1RK1 b kq - 2 7",
+        "r1bq1rk1/ppp1npbp/3p1np1/3Pp3/2P1P3/2N2N2/PP2BPPP/R1BQ1RK1 b - - 2 8",
+        "rnbq1rk1/ppp1ppbp/5np1/3p4/2PP4/2N2NP1/PP2PPBP/R1BQ1RK1 b - - 3 7",
+        "r1bqk2r/pppp1ppp/2n2n2/4p3/1bP5/2N2NP1/PP1PPPBP/R1BQK2R b KQkq - 2 5",
+        // 9-18: Complex middlegames, tactics, IQP, closed chains, opposite-side castling
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3Q1/PPB4P/R4RK1 w - - 0 1",
+        "r2q1rk1/1pp2ppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP2PPP/R2Q1RK1 w - - 0 9",
+        "r2q1rk1/pp2ppbp/2np1np1/8/2BNP3/2N1BP2/PPPQ2PP/R3K2R w KQ - 3 9",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        "2rq1rk1/pb1nbppp/1p2pn2/3p4/3P1B2/2NBPN2/PPQ2PPP/2R2RK1 w - - 4 11",
+        "r1bq1rk1/pp2ppbp/2n2np1/2pP4/2P5/2N2NP1/PP2PPBP/R1BQ1RK1 b - - 0 8",
+        "r3r1k1/pp1n1ppp/2p2q2/3p4/3P2b1/2NBPN2/PPQ2PPP/R4RK1 w - - 4 12",
+        "2kr3r/pp1nqppp/2p1bn2/4p3/4P3/1NN1BP2/PPPQ2PP/2KR1B1R w - - 5 11",
+        "r1b2rk1/2q1bppp/p2ppn2/1p4B1/3NP3/2N2Q2/PPP2PPP/2KR1B1R w - - 0 11",
+        // 19-24: Imbalances, sacrifices, pins, promotions, EP
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+        "2r2rk1/1p2qppp/p3pn2/8/1b1P4/2N1B3/PPQ2PPP/R4RK1 w - - 0 15",
+        "4rrk1/1pp2ppp/p1n5/3pP3/3P2q1/2P2N2/PP2Q1PP/R4RK1 b - - 0 16",
+        "r2qk2r/ppp2ppp/2npbn2/4p3/2B1P1b1/2NP1N2/PPP1QPPP/R1B2RK1 b kq - 5 7",
+        // 25-32: Rook, minor-piece, queen, OCB, and pure pawn endgames
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "8/1p3pk1/p2b2p1/3P4/8/2B3P1/PP3PK1/8 w - - 0 42",
+        "8/5pk1/4p1p1/3pP2p/3P1P1P/6P1/5K2/8 w - - 0 38",
+        "2r3k1/5ppp/p3p3/1p6/3P4/P3P3/1P3PPP/2R3K1 w - - 0 28",
+        "8/6k1/1p2p1p1/p2pP1P1/P2P4/1P2B3/5K2/3b4 w - - 0 45",
+        "8/2k5/1p1p4/pP1P2p1/P5P1/2K5/8/8 w - - 0 50",
+        "4k3/8/3K4/4P3/8/8/8/8 w - - 0 60",
+        "6k1/5p1p/4p1p1/8/3Q4/6P1/5P1P/3r2K1 w - - 0 34",
+    ];
+
+    let tt = Arc::new(TranspositionTable::new(32));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut total_nodes = 0u64;
+    let start = Instant::now();
+
+    for fen in BENCH_FENS {
+        tt.clear();
+        stop.store(false, Ordering::Relaxed);
+        let board = Board::from_fen(fen).expect("valid bench FEN");
+        let limits = SearchLimits {
+            max_depth: depth,
+            emit_info: false,
+            ..Default::default()
+        };
+        let res = run_parallel_search(&board, tt.clone(), threads, limits, stop.clone(), None);
+        total_nodes += res.nodes;
+    }
+
+    let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
+    let nps = (total_nodes * 1000) / elapsed_ms;
+    println!(
+        "Bench depth {depth} ({threads} thread(s), {} positions): {total_nodes} nodes in {elapsed_ms} ms ({nps} nps)",
+        BENCH_FENS.len()
+    );
+    println!("{total_nodes} nodes {nps} nps");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uci_options_combine_multipv_human_mode_and_wdl_sparring_focus() {
+        let mut options = EngineOptions::default();
+        assert!(
+            options.telemetry_log.is_empty(),
+            "TelemetryLog must default to disabled (<empty>) for lock-free SPRT"
+        );
+        assert_eq!(options.eval_file, "<embedded>");
+        parse_setoption("setoption name MultiPV value 3", &mut options);
+        parse_setoption("setoption name HumanMode value true", &mut options);
+        parse_setoption("setoption name UCI_ShowWDL value true", &mut options);
+        parse_setoption(
+            "setoption name SparringFocus value TestTactics",
+            &mut options,
+        );
+        parse_setoption("setoption name Style value Attack", &mut options);
+
+        assert_eq!(options.multi_pv, 3);
+        assert!(options.human.human_mode);
+        assert!(options.human.show_wdl);
+        assert_eq!(options.human.sparring_focus, "TestTactics");
+        assert_eq!(options.human.style, "Attack");
+        assert!(options.human.is_active());
+
+        let raw = SearchLimits {
+            max_depth: 20,
+            multi_pv: 1,
+            show_wdl: options.human.show_wdl,
+            ..Default::default()
+        };
+        let adjusted = options.human.adjust_limits(raw.clone());
+        assert_eq!(
+            adjusted.multi_pv, 3,
+            "full GM strength must speed up to MultiPV=3"
+        );
+        assert!(adjusted.show_wdl);
+        assert_eq!(adjusted.max_depth, 20);
+
+        // With UCI_LimitStrength=true or TimePressure>=40, MultiPV=5 remains active
+        parse_setoption("setoption name UCI_LimitStrength value true", &mut options);
+        assert_eq!(options.human.adjust_limits(raw.clone()).multi_pv, 5);
+        parse_setoption("setoption name UCI_LimitStrength value false", &mut options);
+        parse_setoption("setoption name TimePressure value 45", &mut options);
+        assert_eq!(options.human.adjust_limits(raw).multi_pv, 5);
+    }
+
+    #[test]
+    fn uci_sparring_focus_activates_human_layer_with_wdl() {
+        let mut options = EngineOptions::default();
+        parse_setoption("setoption name UCI_ShowWDL value True", &mut options);
+        parse_setoption(
+            "setoption name SparringFocus value TestDefense",
+            &mut options,
+        );
+
+        assert!(options.human.show_wdl);
+        assert!(options.human.is_active());
+
+        let board = Board::startpos();
+        let tokens = "depth 4".split_whitespace();
+        let (raw, is_inf, is_ponder, _) = parse_go(&board, &options, tokens);
+        assert!(!is_inf);
+        assert!(!is_ponder);
+
+        let mut limits = options.human.adjust_limits(raw);
+        limits.show_wdl = options.human.show_wdl;
+        assert!(limits.show_wdl);
+        assert_eq!(limits.multi_pv, 3);
+        assert_eq!(limits.max_depth, 4);
+    }
+
+    #[test]
+    fn broadcast_json_works_with_human_mode_false_while_preserving_objective_bestmove() {
+        let mut options = EngineOptions::default();
+        parse_setoption("setoption name HumanMode value false", &mut options);
+        parse_setoption("setoption name BroadcastJson value true", &mut options);
+        // Pick an assertive style so HumanGM recommendation could even differ within <=25cp,
+        // yet UCI bestmove MUST strictly remain result.best_move!
+        parse_setoption("setoption name Style value Defense", &mut options);
+        options.human.emit_commentary = false;
+
+        assert!(!options.human.human_mode);
+        assert!(!options.human.is_active());
+        assert!(options.human.wants_studio_telemetry());
+
+        let board = Board::from_fen(
+            "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQK2R w KQkq - 2 6",
+        )
+        .unwrap();
+        let (raw_limits, is_infinite, _, _) =
+            parse_go(&board, &options, "depth 5".split_whitespace());
+        let mut limits = options.human.adjust_limits(raw_limits);
+        limits.emit_info = false;
+        limits.live_broadcast =
+            (options.human.is_active() && is_infinite) || options.human.broadcast_json;
+        assert_eq!(
+            limits.multi_pv, 3,
+            "BroadcastJson=true must search at least MultiPV=3 for Studio"
+        );
+        assert!(
+            limits.live_broadcast,
+            "BroadcastJson=true must enable live broadcast even when HumanMode=false"
+        );
+
+        let tt = Arc::new(TranspositionTable::new(8));
+        let stop = Arc::new(AtomicBool::new(false));
+        let result = run_parallel_search(&board, tt.clone(), 1, limits, stop, None);
+        assert!(result.pv_lines.len() >= 3);
+
+        let (final_move, studio_dec) =
+            resolve_post_search_move(&board, &result, &tt, &options.human);
+        let dec = studio_dec.expect("Studio decision must be generated when BroadcastJson=true");
+        assert_eq!(
+            final_move, result.best_move,
+            "bestmove must strictly remain result.best_move when HumanMode=false"
+        );
+        assert!(dec.candidates.len() >= 3);
+    }
+
+    #[test]
+    fn compute_move_budget_damps_early_opening_and_caps_hard_time() {
+        // 5+3 at move 5 (opening), move 14 (early middlegame), move 25 (middlegame)
+        let opening = compute_move_budget(300_000, Some(300_000), 3_000, 120, None, 5);
+        let early_mid = compute_move_budget(300_000, Some(300_000), 3_000, 120, None, 14);
+        let mid = compute_move_budget(300_000, Some(300_000), 3_000, 120, None, 25);
+        assert!(
+            opening.soft_ms < early_mid.soft_ms,
+            "opening should spend less than early middlegame"
+        );
+        assert!(
+            early_mid.soft_ms < mid.soft_ms,
+            "early middlegame should spend less than full middlegame"
+        );
+        assert!(opening.hard_ms <= opening.soft_ms * 2 + 1);
+        assert!(mid.hard_ms <= mid.soft_ms * 2 + 1);
+
+        // Explicit UCI movestogo overrides phase-based heuristic and damping
+        let explicit = compute_move_budget(120_000, None, 0, 30, Some(10), 5);
+        let implicit = compute_move_budget(120_000, None, 0, 30, None, 5);
+        assert!(explicit.soft_ms > implicit.soft_ms);
+    }
+
+    #[test]
+    fn compute_move_budget_scales_with_clock_balance() {
+        let behind = compute_move_budget(60_000, Some(150_000), 1_000, 30, None, 25);
+        let equal = compute_move_budget(60_000, Some(60_000), 1_000, 30, None, 25);
+        let ahead = compute_move_budget(60_000, Some(30_000), 1_000, 30, None, 25);
+        assert!(
+            behind.soft_ms < equal.soft_ms,
+            "behind on clock should spend less"
+        );
+        assert!(
+            ahead.soft_ms > equal.soft_ms,
+            "ahead on clock should spend slightly more"
+        );
+        assert!(behind.soft_ms >= equal.soft_ms * 65 / 100);
+        assert!(ahead.soft_ms <= equal.soft_ms * 120 / 100);
+    }
+
+    #[test]
+    fn compute_move_budget_protects_low_time_scramble() {
+        // 2s left with 2s increment and 150ms overhead: must preserve a >= 50% safety buffer
+        let scramble = compute_move_budget(2_000, Some(30_000), 2_000, 150, None, 40);
+        let usable = 2_000 - 150;
+        assert!(scramble.soft_ms <= usable / 4);
+        assert!(scramble.hard_ms <= usable / 2);
+    }
+
+    #[test]
+    fn rotate_telemetry_log_rotates_when_over_limit() {
+        let dir = std::env::temp_dir().join(format!("shamata_uci_rot_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let log_path = dir.join("uci_telemetry.jsonl");
+        let rotated_path = dir.join("uci_telemetry.jsonl.1");
+        let _ = fs::remove_file(&log_path);
+        let _ = fs::remove_file(&rotated_path);
+
+        fs::write(&log_path, vec![b'x'; 64]).unwrap();
+        rotate_telemetry_log_if_needed(&log_path, 128);
+        assert!(log_path.exists(), "file below limit should not rotate");
+        assert!(!rotated_path.exists());
+
+        rotate_telemetry_log_if_needed(&log_path, 64);
+        assert!(!log_path.exists(), "file at/above limit should be moved");
+        assert!(rotated_path.exists(), "rotated .1 file should exist");
+
+        let _ = fs::remove_file(&rotated_path);
+        let _ = fs::remove_dir(&dir);
+    }
+}

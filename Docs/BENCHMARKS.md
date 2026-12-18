@@ -1,0 +1,29 @@
+# Shamata NNUE — Benchmarks & Snelheidslog
+
+Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.exe bench <depth> <threads>`, release build met `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `target-cpu=native`).
+
+## Standaard `bench` (`depth 9`, `1 thread`, 32 FENs)
+
+| Datum | Versie / Patch | Eval-type | Nodes (Signature) | Tijd (ms) | NPS | Opmerking |
+|-------|----------------|-----------|-------------------|-----------|-----|-----------|
+| 2026-12-17 | `0.1.0-fase0` | Placeholder (materiaal + tempo) | `8382627` | 2951 | 2840605 | Schone kern zonder `PawnTable`/`StyleWeights`, 32-FEN suite |
+| 2026-12-17 | `0.1.0-fase1a` | Placeholder (`src/nnue/` + `bootstrap.nnue` geladen, nog niet in `Searcher`) | `8382627` | 2735 | 3064945 | Non-functional voor search: exact gelijke node-signature, 48/48 tests groen |
+| 2026-12-17 | `0.1.0-fase1b` | NNUE `bootstrap.nnue` (`(768->512)x2->1` SCReLU, lazy `AccumulatorStack`) | `4952705` | 2120 | 2336181 | Eerste volledige NNUE-search in `Searcher` (`AVX2`), bit-identiek aan scalar (`4952705` nodes) |
+| 2026-12-17 | `0.1.0-hka8-bootstrap` | NNUE `HalfKA-8` `bootstrap.nnue` (`(6144->512)x2->1` `SCReLU`) | `4930159` | 2280 | 2162350 | `ARCH_ID = 2` (8 gespiegelde king-buckets), audit 51/51 groen |
+| 2026-12-17 | `0.1.0-gen10-hka8` | NNUE `HalfKA-8` `gen10_hka8.nnue` | `3338603` | 1584 | 2107703 | Eerste `HalfKA-8` GPU-net (5.36M posities, zonder factorizer) |
+| 2026-12-17 | `0.1.0-gen10-hka8-fact` | NNUE `HalfKA-8` `gen10_hka8_fact.nnue` | `3571789` | 1712 | 2086325 | `HalfKA-8` met gedeelde `Chess768`-factorizer (`3.81M` HCE-data, best epoch 2) |
+| 2026-12-17 | `0.1.0-d1-bootstrap` | NNUE `Chess768` `bootstrap.nnue` (`(768->512)x2->1` `SCReLU`) | `4930159` | 2183 | 2258432 | Rollback naar `ARCH_ID = 1` (`Chess768`) + D1 search-tuning, audit 51/51 groen |
+| 2026-12-17 | `0.1.0-d1-gen9` | NNUE `Chess768` `gen9_p26.nnue` | `3165408` | 1470 | 2153338 | Bewezen `Chess768`-net na `ARCH_ID = 1` herstel (SPRT H1 Pass vs `0.20.0`) |
+| 2026-12-17 | `0.1.0-f3.1-no-qtempo` | NNUE `Chess768` `gen9_p26.nnue` | `3618211` | 1665 | 2173099 | Patch 3.1 (`calm_tempo_damp` verwijderd in `qsearch` + `qsearch_eval` fix, audit `52/52`) |
+| 2026-12-18 | `0.1.0-f3.2-corr16k` | NNUE `Chess768` `gen9_p26.nnue` | `3182073` | 1501 | 2119968 | Patch 3.2 (`MultiTableCorrHist16K`: 16K pawn + W/B non-pawn `i16`, `-12.1%` nodes, `-10.9%` ms, SPRT `+9.3 Elo` `LOS 97.4%`) |
+| 2026-12-18 | `0.1.0-f3.4-lmr1024` | NNUE `Chess768` `gen9_p26.nnue` | `2910193` | 1389 | 2095171 | Patch 3.4 (`FractionalLmr1024`: `-8.5%` nodes, `-7.5%` ms, SPRT H1 Pass `+24.9 Elo`, `LOS 99.97%`; bootstrap `3694232` nodes @ `2.303M` NPS) |
+| 2026-12-18 | `0.1.0-fase4` | NNUE `Chess768` `gen9_p26.nnue` | `2910193` | 1383 | 2104261 | Fase 4 (`SearchMemory`-hergebruik, NNUE WDL-kalibratie, `"eval_net"` in `SHAMATA_JSON`): exact gelijke `Objective` node-signature (`bootstrap` `3694232`), `63/63` tests groen |
+
+*(Historische 6-FEN `bench 7 1` vóór audit-opschoning: `156565` nodes in `90 ms`, `1739611 nps`.)*
+
+## SIMD-vergelijking *(vanaf Fase 1)*
+
+| Datum | Versie | Backend | `bench 9 1` NPS | Relatief t.o.v. scalar |
+|-------|--------|---------|-----------------|------------------------|
+| 2026-12-17 | `0.1.0-fase1b` | Scalar (`--features scalar-nnue`) | 1970049 | 1.00x |
+| 2026-12-17 | `0.1.0-fase1b` | AVX2 (standaard) | 2336181 | 1.19x |

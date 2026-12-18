@@ -1,0 +1,238 @@
+<p align="center">
+  <img src="assets/shamata-nnue-logo.jpg" alt="Shamata NNUE Logo" width="220" />
+</p>
+
+<h1 align="center">Shamata NNUE</h1>
+
+<p align="center">
+  <strong>Original UCI Chess Engine in Rust — Fast NNUE Evaluation, Practical HumanGM Mode &amp; Native Lichess Bot.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Inectha/Shamata-NNUE/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Inectha/Shamata-NNUE/ci.yml?branch=main&label=CI&logo=github" alt="CI Status" /></a>
+  <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/v/release/Inectha/Shamata-NNUE?include_prereleases&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/downloads/Inectha/Shamata-NNUE/total?label=Downloads" alt="Total Downloads" /></a>
+  <img src="https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/NNUE-SHNN%20v1%20AVX2-00b4d8" alt="NNUE SHNN v1 AVX2" />
+  <img src="https://img.shields.io/badge/Protocol-UCI-4a4e69" alt="UCI Protocol" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0" /></a>
+</p>
+
+---
+
+**Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and custom **NNUE (`SHNN` v1)** evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
+
+It runs two complementary modes on top of a single high-speed search core:
+
+1. **Pure NNUE Tournament Mode (`HumanMode = false`):** Maximum playing strength with Plain Magic Bitboards, Principal Variation Search (PVS), Lazy SMP, 4-bucket cache-line Transposition Table, Fractional LMR (`LMR_SCALE = 1024`), Multi-Table 16K Correction History, lazy ply-indexed NNUE accumulators with AVX2 `SCReLU` inference, Polyglot opening books, and 3/4/5-piece Syzygy tablebases.
+2. **Practical HumanGM & Broadcast Mode (`HumanMode = true`):** Full-strength practical move selection and human-calibrated `ObjWDL` / `HumanWDL` odds for sparring (`800–3000` Elo via `UCI_LimitStrength`), broadcast overlays (`SHAMATA_JSON`), and live Lichess bot play (`shamata_lichess`).
+
+---
+
+## Downloads & Quick Start
+
+Pre-built binaries are published automatically on the **[Releases](https://github.com/Inectha/Shamata-NNUE/releases)** page for both **Release Candidates (`-rc.N`)** and **stable releases**:
+
+| Package | Target CPU | Best For |
+| :--- | :--- | :--- |
+| **`Shamata-NNUE-<ver>-Windows-x64-avx2.zip`** | `x86-64-v3` (AVX2, BMI2, FMA, POPCNT) | Most modern Windows PCs (recommended, fastest NPS) |
+| **`Shamata-NNUE-<ver>-Windows-x64.zip`** | `x86-64` (portable) | Older Windows CPUs without AVX2 |
+| **`Shamata-NNUE-<ver>-Linux-x64.tar.gz`** | `x86-64` / `x86-64-v3` | Linux GUIs, cutechess / fastchess, servers |
+| **`SHA256SUMS.txt`** | All packages | Checksum verification |
+
+### Installing in a Chess GUI
+
+1. Download and extract the archive matching your OS/CPU.
+2. Open your UCI chess GUI (**En Croissant**, **Shredder**, **Arena**, **Lucas Chess**, **ChessBase**, **Cute Chess**, or **Shamata GUI**).
+3. Add **`shamata.exe`** (or `./shamata` on Linux) as a UCI engine.
+4. By default `EvalFile = <embedded>` uses the compile-time embedded bootstrap network so the engine works immediately out of the box. Point `EvalFile` to any compatible trained `.nnue` network (e.g. `nets/gen9_p26.nnue`) for full tournament strength.
+5. *(Optional)* Enable `OwnBook = true` with `BookFile` pointing to a Polyglot `.bin` book, and point `SyzygyPath` to your 3/4/5-piece `.rtbw`/`.rtbz` tablebase directory.
+
+---
+
+## NNUE Architecture (`SHNN` v1)
+
+Shamata NNUE implements a clean, documented binary contract between training and Rust inference (see [`Docs/NNUE_SPEC.md`](Docs/NNUE_SPEC.md)):
+
+| Component | Specification |
+| :--- | :--- |
+| **Format** | `"SHNN"` v1 binary (`64`-byte header + `i16` payload, `64`-byte aligned) |
+| **Architecture (`ARCH_ID = 1`)** | Dual-Perspective `(768 → 512) × 2 → 1` (`Chess768`) |
+| **Activation** | `SCReLU` (clipped squared ReLU) |
+| **Quantization** | `QA = 255`, `QB = 64`, `OUT_WEIGHT_MAX = 127`, `EVAL_SCALE = 400` |
+| **Incremental Updates** | Ply-indexed `AccumulatorStack` inside `Searcher` with lazy `DirtyPiece` updates (zero NNUE state in `Board`) |
+| **Inference Backends** | Overflow-proof **AVX2** (default, **1.19×** faster) & bit-identical **Scalar** fallback (`--features scalar-nnue`) |
+| **Training Pipeline** | Multi-threaded Rust `datagen` + `train_nnue` (AdamW `SCReLU`) and GPU trainer (`tools/train_gpu.py`) |
+
+---
+
+## Verified Strength & Benchmarks
+
+### `fastchess` Match & SPRT Highlights
+
+All matches are recorded in [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md). Key milestones:
+
+| Version / Patch | Opponent | TC | Games | Elo (±) | LLR / LOS | Result |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `0.1.0-fase1b` (`bootstrap`) | `shamata-0.20.0.exe` (HCE) | `2+0.02` | 10 | `-511.5` | — | Smoke Pass (infra verified) |
+| `gen9_p26` (`Chess768`) | `shamata-0.20.0.exe` (HCE) | `2+0.02` | 100 | **`+59.6`** | `LOS 96.4%` | **Gate B Pass** |
+| `0.1.0-d1` (`gen9_p26` + D1) | `shamata-0.20.0.exe` (HCE) | `2+0.02` | 914 | **`+37.8 ± 19.1`** | `LLR +2.95` (`100%`) | **SPRT H1 Pass** |
+| `0.1.0-f3.2` (`MultiTableCorrHist16K`) | `f3.1-base` (`gen9_p26`) | `2+0.02` | 3000 | **`+9.3 ± 9.4`** | `LLR +1.81` (`97.4%`) | **Accepted (`-12.1%` nodes)** |
+| `0.1.0-f3.4` (`FractionalLmr1024`) | `f3.2-base` (`gen9_p26`) | `2+0.02` | 1300 | **`+24.9 ± 14.4`** | `LLR +2.98` (`99.97%`) | **SPRT H1 Pass (`-8.5%` nodes)** |
+| **`0.1.0-fase3-base` (`gen9_p26`)** | **`shamata-0.20.0.exe` (HCE)** | **`2+0.02`** | **200** | **`+90.6 ± 40.3`** | **`LOS 100.0%`** | **`62.75%` score vs classical HCE** |
+| `0.1.0-fase4` (`HumanGM` vs `Objective`) | `Objective` (`gen9_p26`) | `5+0.05` | 400 | `-1.7 ± 23.8` | — | **HumanGM parity** (`4` vs `6` `≥200 cp` blunders) |
+
+### Canonical 32-FEN Benchmark (`bench 9 1`, Release Build)
+
+Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
+
+| Version / Patch | Eval | Nodes (Signature) | Time (ms) | NPS | Notes |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `0.1.0-fase1b` | `bootstrap.nnue` (Scalar) | `4,952,705` | — | `1,970,049` | `1.00×` scalar baseline |
+| `0.1.0-fase1b` | `bootstrap.nnue` (AVX2) | `4,952,705` | `2,120` | `2,336,181` | `1.19×` speedup, bit-identical |
+| `0.1.0-d1-gen9` | `gen9_p26.nnue` (AVX2) | `3,165,408` | `1,470` | `2,153,338` | `ARCH_ID = 1` + D1 search tuning |
+| **`0.1.0-fase4`** | **`gen9_p26.nnue` (AVX2)** | **`2,910,193`** | **`1,383`** | **`2,104,261`** | `corr16k` + `lmr1024` + NNUE WDL |
+
+---
+
+## UCI Options
+
+| Option | Type | Default | Range / Values | Description |
+| :--- | :---: | :---: | :---: | :--- |
+| `Hash` | `spin` | `64` | `1 – 2048` | Transposition table size in MB |
+| `Threads` | `spin` | `1` | `1 – 64` | Lazy SMP search threads |
+| `MultiPV` | `spin` | `1` | `1 – 10` | Number of principal variations |
+| `Ponder` | `check` | `true` | `true / false` | Enable pondering support |
+| `EvalFile` | `string` | `<embedded>` | Path or `<embedded>` | External `.nnue` network file (`SHNN` v1) |
+| `OwnBook` | `check` | `false` | `true / false` | Use Polyglot opening book |
+| `BookFile` | `string` | `books/gm2001.bin` | File path | Path to Polyglot `.bin` book |
+| `SyzygyPath` | `string` | `syzygy` | Directory path | Path to 3/4/5-piece Syzygy tablebases |
+| `TelemetryLog` | `string` | `<empty>` | Path or `<empty>` | Optional log path (keep `<empty>` for lock-free SPRT) |
+| `UCI_ShowWDL` | `check` | `false` | `true / false` | Emit NNUE-calibrated `wdl` in UCI `info` |
+| `UCI_LimitStrength` | `check` | `false` | `true / false` | Enable Elo limiting (`UCI_Elo`) |
+| `UCI_Elo` | `spin` | `2000` | `800 – 3000` | Target playing strength when limited |
+| `HumanMode` | `check` | `false` | `true / false` | Enable practical GM tie-breaks & human odds |
+| `BroadcastJson` | `check` | `false` | `true / false` | Emit structured `SHAMATA_JSON` telemetry packets |
+| `Style` | `combo` | `Balanced` | `Balanced`, `Attack`, `Defense`, `Practical` | Playing style bias in `HumanMode` |
+| `SparringFocus` | `combo` | `Normal` | `Normal`, `TestDefense`, `TestEndgame`, `TestTactics` | Targeted sparring mode |
+| `TimePressure` | `spin` | `0` | `0 – 100` | `0` = automatic clock mapping from `wtime`/`btime` |
+
+---
+
+## Native Lichess Bot (`shamata_lichess`)
+
+Shamata NNUE includes an optional native Lichess Bot binary built with `--features lichess`. It supports automatic mode switching (`HumanGM` vs humans, `Objective` vs `BOT` accounts), local + cloud 7-piece Syzygy tablebases, and persistent JSONL telemetry.
+
+```powershell
+# 1. Set your Lichess API token (never commit it!)
+$env:LICHESS_TOKEN = "<your-lichess-bot-token>"
+
+# 2. Build & run using lichess.toml
+cargo run --release --features lichess --bin shamata_lichess
+```
+
+For persistent local configuration, create an untracked `lichess.local.toml` next to [`lichess.toml`](lichess.toml) containing `token = "<your-token>"`.
+
+---
+
+## Building from Source
+
+### Prerequisites
+- Rust stable toolchain (`rustup` / `cargo`, 2021 edition)
+
+### Common Builds
+
+```powershell
+# Optimized native build (uses .cargo/config.toml target-cpu=native)
+cargo build --release
+
+# Portable x86-64 build (runs on any x64 CPU)
+$env:RUSTFLAGS = "-C target-cpu=x86-64"
+cargo build --release
+
+# Portable AVX2 / BMI2 build (x86-64-v3)
+$env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
+cargo build --release
+
+# Scalar reference NNUE build (no AVX2)
+cargo build --release --features scalar-nnue
+
+# Build with native Lichess Bot binary
+cargo build --release --features lichess
+```
+
+### Quality Gate & Benchmarks
+
+```powershell
+# Full audit: fmt, clippy -D warnings, tests, release build, UCI handshake & 32-FEN bench
+powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action audit
+
+# Run a fastchess SPRT test (requires fastchess & openings book)
+powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action sprt -Concurrency 4 -EvalFile nets\gen9_p26.nnue
+```
+
+---
+
+## Releases & Release Candidates (Automatic CI/CD)
+
+Every push, pull request, version bump, and release tag is automated with GitHub Actions:
+
+- **Continuous Integration ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `lichess` feature checks, release build, UCI handshake, and `bench 9 1` on every push & PR.
+- **Automatic Build on Version Bump ([`.github/workflows/release.yml`](.github/workflows/release.yml)):**
+  - Whenever `Cargo.toml`'s `version` changes on `main`, a full multi-platform release build runs automatically and uploads distributable artifacts (and creates/updates a matching pre-release or release for that version!).
+  - Pushing a SemVer tag matching `v*` triggers the full release pipeline:
+    - **`v0.1.0-rc.1`**, **`v0.2.0-beta.1`**, **`v0.2.0-alpha.1`** → published as a **GitHub Pre-release (Release Candidate)**
+    - **`v0.1.0`**, **`v0.2.0`** → published as a **Latest Stable GitHub Release**
+  - Builds **Windows x64 portable**, **Windows x64 AVX2/v3**, **Linux x64**, generates **`SHA256SUMS.txt`**, and writes automatic release notes.
+
+### Bumping a Version Locally
+
+Use the included helper script:
+
+```powershell
+# Create a Release Candidate bump (updates Cargo.toml, verifies Cargo.lock, commits & tags)
+powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.1.0-rc.2
+
+# Or promote to a stable release and push immediately
+powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.1.0 -Push
+```
+
+---
+
+## Repository Structure
+
+```text
+Shamata-NNUE/
+├── assets/                 # Logo emblem & Windows application icon (.ico)
+├── nets/bootstrap.nnue     # Compile-time embedded bootstrap network (SHNN v1)
+├── src/
+│   ├── nnue/               # Accumulator stack, SHNN v1 loader, AVX2 & scalar SIMD
+│   ├── bin/                # datagen, train_nnue, shamata_lichess
+│   ├── search.rs           # PVS, Lazy SMP, LMR, CorrHist, pruning
+│   ├── movegen.rs          # Plain Magic Bitboards & legal move generation
+│   ├── human.rs            # HumanGM risk evaluation, WDL & SHAMATA_JSON
+│   └── uci.rs              # UCI protocol handler
+├── tools/
+│   ├── dev.ps1             # Local audit, test, bench & fastchess runner
+│   ├── bump_version.ps1    # SemVer / RC version bump & tag automation
+│   └── train_gpu.py        # GPU NNUE trainer
+└── Docs/                   # Living source-of-truth documentation
+```
+
+### Living Documentation
+
+- [`Docs/CONCEPT.md`](Docs/CONCEPT.md) — Concept, architecture, and vision compass
+- [`Docs/ROADMAP.md`](Docs/ROADMAP.md) — Phase progress and exit criteria
+- [`Docs/NNUE_SPEC.md`](Docs/NNUE_SPEC.md) — `SHNN` v1 binary format & quantization contract
+- [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md) — Canonical 32-FEN `bench 9 1` history
+- [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md) — Complete `fastchess` match & SPRT log
+- [`Docs/DEV_LOG.md`](Docs/DEV_LOG.md) — Chronological engineering decisions
+- [`CHANGELOG.md`](CHANGELOG.md) — Versioned release notes
+
+---
+
+## Contributing & License
+
+Contributions following atomic-patch discipline are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md) before opening a pull request.
+
+Licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for details.

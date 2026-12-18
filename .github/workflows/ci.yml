@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-audit:
+    name: Windows Quality Gate & Bench
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy (default + lichess)
+        env:
+          RUSTFLAGS: ""
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --features lichess -- -D warnings
+
+      - name: Run unit tests (default + lichess + scalar-nnue)
+        env:
+          RUSTFLAGS: ""
+        run: |
+          cargo test --release
+          cargo test --release --features lichess --bin shamata_lichess
+          cargo test --release --features scalar-nnue --lib
+
+      - name: Build release binary (x86-64 portable)
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64"
+        run: cargo build --release --bin shamata
+
+      - name: Verify UCI handshake & run canonical bench
+        shell: pwsh
+        run: |
+          $exe = "target\release\shamata.exe"
+          $uciOut = "uci`nisready`nquit" | & $exe
+          $idLine = $uciOut | Select-String "^id name Shamata NNUE "
+          $okLine = $uciOut | Select-String "^uciok$"
+          if (-not $idLine -or -not $okLine) {
+            throw "UCI handshake verification failed: $($uciOut -join '; ')"
+          }
+          Write-Host "UCI verified: $idLine"
+          & $exe bench 9 1
+
+  linux-check:
+    name: Linux Build & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests & release build
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64"
+        run: |
+          cargo test
+          cargo build --release --bin shamata
+          printf "uci\nisready\nquit\n" | ./target/release/shamata | grep -q "^uciok$"

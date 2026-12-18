@@ -1,0 +1,38 @@
+# Rust build artifacts
+/target/
+/dist/
+
+# Large datasets, tablebases, opening books & local match binaries (never commit)
+/data/
+/release/
+/baselines/
+/syzygy/
+/books/
+tools/openings.epd
+tools/__pycache__/
+config.json
+
+# Neural networks (ignore large trained nets, keep compile-time embedded bootstrap)
+*.nnue
+!nets/bootstrap.nnue
+*.bullet
+*.bin
+
+# Build, debug, match & backup artifacts
+**/*.rs.bk
+*.exe
+*.pdb
+*.pgn
+*.log
+*.jsonl
+fastchess*.json
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+
+# Local Lichess Bot tokens & secrets (never commit!)
+.env
+*secret*.toml
+lichess.local.toml
+.lichess_token
