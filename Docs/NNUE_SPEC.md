@@ -131,3 +131,73 @@ De loader valideert bij inladen van `EvalFile` (en bij startup voor het embedded
 2. **SIMD-exactheid:** `avx2_eval == scalar_eval` bit-identiek over zowel realistische posities als synthetische randgevallen (alle neuronen `0`, alle neuronen `255`, maximale `±127` output-gewichten).
 3. **Loader-veiligheid:** Corrupte headers, verkeerde lengtes of out-of-range `output_weights` (`< -127` of `> 127`) geven een nette `Err` zonder panic of UB, met veilige fallback op het embedded netwerk.
 4. **Zero-bloat benchmark:** Volledige `./tools/dev.ps1 -Action audit` groen (0 warnings) en zowel scalar als AVX2 `bench 9 1` NPS vastgelegd in `Docs/BENCHMARKS.md`.
+
+---
+
+## 7. `SHNN` v2 Contract (`ARCH_ID = 2`: `HalfKAv2-hm`, `HL = 768`, `8` Output-Buckets)
+
+> **Status:** Vastgelegd voor Fase 5B (`[L07]`). Compatibel naast `SHNN` v1 (`ARCH_ID = 1`), zodat bestaande v1-netwerken en `nets/bootstrap.nnue` ongewijzigd blijven werken.
+
+### 7.1 Architectuuroverzicht
+- **Formaatversie:** `2` (`u32`, LE) met `arch_id = 2`
+- **King-buckets (`KING_BUCKETS = 12`, horizontaal gespiegeld):**
+  - Als de eigen koning op lijnen `E..H` (`file >= 4`) staat, worden alle velden horizontaal gespiegeld (`sq ^= 7`).
+  - Gespiegelde `32`-velds bucket-tabel (eigen koning op lijnen `A..D`):
+    ```text
+    Rank 1: [ 0,  1,  2,  3]
+    Rank 2: [ 4,  5,  6,  7]
+    Rank 3: [ 8,  8,  9,  9]
+    Rank 4: [ 8,  8,  9,  9]
+    Rank 5: [10, 10, 11, 11]
+    Rank 6: [10, 10, 11, 11]
+    Rank 7: [10, 10, 11, 11]
+    Rank 8: [10, 10, 11, 11]
+    ```
+  - **Totaal features per perspectief:** `12 * 768 = 9_216`.
+  - **Feature-index:** `bucket * 768 + 384 * rel_color + 64 * piece_type + rel_sq`, waarbij `rel_sq = (sq ^ (56 * perspective)) ^ (if mirror { 7 } else { 0 })`.
+  - **Trainingsfactorizer:** Tijdens GPU-training wordt een gedeelde virtuele `Chess768`-laag meegetraind en bij export **direct gefuseerd** in de `12 * 768` bucket-gewichten (nul runtime-kosten).
+- **Hidden Layer:** `HL = 768` per perspectief (`2 * HL = 1_536` totaal na `[STM, NTM]`-concatenatie).
+- **Output-Buckets (`OUTPUT_BUCKETS = 8`):**
+  - Geselecteerd op totaal aantal stukken (`popcnt = board.occupied().count_ones()`):
+    ```rust
+    let bucket = ((popcnt.saturating_sub(2)) / 4).min(OUTPUT_BUCKETS - 1);
+    ```
+  - `2..=5 → 0`, `6..=9 → 1`, `10..=13 → 2`, `14..=17 → 3`, `18..=21 → 4`, `22..=25 → 5`, `26..=29 → 6`, `30..=32 → 7`.
+
+### 7.2 `AVX2` Overflow-bewijs voor `HL = 768` (`2 * HL = 1_536`)
+Met `QA = 255`, `QB = 64` en `OUT_WEIGHT_MAX = 127`:
+1. `_mm256_mullo_epi16(x, w)`: max `255 * 127 = 32_385 <= 32_767` (geen `i16`-overflow).
+2. `_mm256_madd_epi16(xw, x)`: max per paar `2 * 32_385 * 255 = 16_516_350`.
+3. Over `1_536` neuronen telt elke `i32`-lane in een `ymm`-accumulator exact `1_536 / 16 = 96` paren op:
+   - `96 * 16_516_350 = 1_585_569_600 < i32::MAX (2_147_483_647)`.
+   - **Bewezen overflow-vrij** onder alle mogelijke `x ∈ [0, 255]` en `w ∈ [-127, 127]`.
+
+### 7.3 Finny-Tables (Strikt in `SearchMemory`)
+- **Nooit in `Board`.** Elke `SearchMemory` bezit een per-perspectief cache `[FinnyEntry; KING_BUCKETS * 2]` geïndexeerd door `(bucket, mirror)`.
+- Elke `FinnyEntry` bevat:
+  - `vals: [i16; HL]` (64-byte aligned laatst-berekende accumulator)
+  - `by_color: [u64; 2]` en `by_piece: [u64; 6]` (snapshot van de bordstand bij laatste update)
+- Bij een koning-bucket- of spiegelwissel wordt via `XOR` op de bitboards alleen het **verschil** tussen snapshot en huidig bord toegevoegd/afgetrokken (gemiddeld 2–6 stukken i.p.v. 28–32).
+- **Verificatie-invarianten:** `incremental_finny == full_recompute` en `avx2 == scalar` bit-identiek over speciale FENs en random games.
+
+### 7.4 Binair Formaat (`SHNN` v2, exact `14_181_968` bytes)
+| Offset | Grootte | Type | Verplichte v2-waarde | Beschrijving |
+|--------|---------|------|----------------------|--------------|
+| `0` | `4 B` | `[u8; 4]` | `*b"SHNN"` | Magic bytes |
+| `4` | `4 B` | `u32` | `2` | Formaatversie |
+| `8` | `4 B` | `u32` | `2` | `arch_id` (`2` = `HalfKAv2-hm`) |
+| `12` | `4 B` | `u32` | `9216` | `input_features` (`12 * 768`) |
+| `16` | `4 B` | `u32` | `768` | `hl_size` |
+| `20` | `4 B` | `u32` | `8` | `output_buckets` |
+| `24` | `2 B` | `u16` | `255` | `QA` |
+| `26` | `2 B` | `u16` | `64` | `QB` |
+| `28` | `4 B` | `u32` | `400` | `EVAL_SCALE` |
+| `32` | `32 B` | `[u8; 32]` | UTF-8 / `0`-padded | Netwerknaam |
+
+Payload (LE `i16`, vanaf offset `64`):
+1. `feature_weights`: `[i16; 9216 * 768]` (`14_155_776 B`)
+2. `feature_biases`: `[i16; 768]` (`1_536 B`)
+3. `output_weights`: `[i16; 8 * 1536]` (`24_576 B`) — per bucket `[stm (768), ntm (768)]`, elke waarde in `[-127, 127]`
+4. `output_biases`: `[i16; 8]` (`16 B`)
+
+**Exit-criteria Fase 5B:** `bench 9 1 >= 1.90M NPS` op `x86_64 AVX2` én `fastchess` SPRT **H1 Pass** vs `gen11` (`Chess768`).

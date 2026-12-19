@@ -700,6 +700,12 @@ pub struct SearchResult {
     pub root_nodes: Vec<(Move, u64)>,
     /// Per-root-move PV score trajectory across `d1..=depth` (0-indexed: `scores[d - 1]` = score at depth `d`).
     pub depth_scores: Vec<(Move, Vec<i32>)>,
+    /// Whether this search hit a Syzygy tablebase at root or inside the tree.
+    pub tb_hit: bool,
+    /// Soft move time budget in milliseconds (`0` for fixed depth/nodes/infinite).
+    pub move_budget_ms: u64,
+    /// Whether a `ponderhit` was received during this search.
+    pub ponder_hit: bool,
 }
 
 impl SearchResult {
@@ -823,6 +829,8 @@ pub struct Searcher<'a> {
     thread_id: usize,
     start: Instant,
     pondering: bool,
+    ponder_hit: bool,
+    tb_hit: bool,
     mate_found: bool,
     local_nodes: u64,
     flushed_nodes: u64,
@@ -923,6 +931,8 @@ impl<'a> Searcher<'a> {
             thread_id,
             start: Instant::now(),
             pondering: false,
+            ponder_hit: false,
+            tb_hit: false,
             mate_found: false,
             local_nodes: 0,
             flushed_nodes: 0,
@@ -1104,6 +1114,9 @@ impl<'a> Searcher<'a> {
                 shallow_scores: Vec::new(),
                 root_nodes: Vec::new(),
                 depth_scores: Vec::new(),
+                tb_hit: self.tb_hit,
+                move_budget_ms: self.limits.soft_time_ms.unwrap_or(0),
+                ponder_hit: self.ponder_hit,
             };
         }
 
@@ -1308,6 +1321,9 @@ impl<'a> Searcher<'a> {
                                 &final_lines,
                                 &raw_depth_scores,
                             ),
+                            tb_hit: self.tb_hit,
+                            move_budget_ms: self.limits.soft_time_ms.unwrap_or(0),
+                            ponder_hit: self.ponder_hit,
                         };
                         let mut board_copy = board.clone();
                         let _ = decide_human_move(&mut board_copy, &snapshot, self.tt, hcfg, true);
@@ -1377,6 +1393,9 @@ impl<'a> Searcher<'a> {
             shallow_scores,
             root_nodes,
             depth_scores,
+            tb_hit: self.tb_hit,
+            move_budget_ms: self.limits.soft_time_ms.unwrap_or(0),
+            ponder_hit: self.ponder_hit,
         }
     }
 
@@ -1469,6 +1488,7 @@ impl<'a> Searcher<'a> {
     #[inline]
     fn finish_ponder(&mut self) {
         self.pondering = false;
+        self.ponder_hit = true;
         self.start = Instant::now();
         if let Some(ref pb) = self.limits.ponder_budget {
             let s = pb.0.load(Ordering::Relaxed);
@@ -1568,6 +1588,7 @@ impl<'a> Searcher<'a> {
             if depth >= 2 && self.excluded_move[ply] == Move::NONE {
                 if let Some(tb) = self.tb {
                     if let Some(tb_score) = tb.probe_wdl(board, ply as i32) {
+                        self.tb_hit = true;
                         return tb_score;
                     }
                 }

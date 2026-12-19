@@ -1072,7 +1072,7 @@ fn format_shamata_json_with_net(
         .collect();
     let headline = build_studio_headline(config, raw, reports, chosen, sharpness);
     format!(
-        "{{\"live\":{},\"depth\":{},\"nodes\":{},\"sharpness\":{},\"sharpness_label\":\"{}\",\"obj_wdl\":[{},{},{}],\"human_wdl\":[{},{},{}],\"engine_move\":\"{}\",\"human_move\":\"{}\",\"human_mode\":{},\"style\":\"{}\",\"time_pressure\":{},\"limit_strength\":{},\"elo\":{},\"sparring_focus\":\"{}\",\"eval_net\":\"{}\",\"headline\":\"{}\",\"candidates\":[{}]}}",
+        "{{\"live\":{},\"depth\":{},\"nodes\":{},\"sharpness\":{},\"sharpness_label\":\"{}\",\"obj_wdl\":[{},{},{}],\"human_wdl\":[{},{},{}],\"engine_move\":\"{}\",\"human_move\":\"{}\",\"human_mode\":{},\"style\":\"{}\",\"time_pressure\":{},\"limit_strength\":{},\"elo\":{},\"sparring_focus\":\"{}\",\"eval_net\":\"{}\",\"tb_hit\":{},\"move_budget_ms\":{},\"ponder_hit\":{},\"headline\":\"{}\",\"candidates\":[{}]}}",
         live_update,
         raw.depth,
         raw.nodes,
@@ -1093,6 +1093,9 @@ fn format_shamata_json_with_net(
         config.elo,
         escape_json_str(&config.sparring_focus),
         escape_json_str(eval_net),
+        raw.tb_hit,
+        raw.move_budget_ms,
+        raw.ponder_hit,
         escape_json_str(&headline),
         cands.join(",")
     )
@@ -1683,6 +1686,10 @@ mod tests {
             "\"elo\":",
             "\"sparring_focus\":\"Normal\"",
             "\"eval_net\":\"",
+            // Additive SHAMATA_JSON 2.0 keys:
+            "\"tb_hit\":",
+            "\"move_budget_ms\":",
+            "\"ponder_hit\":",
             "\"headline\":\"",
             "\"depth\":",
             "\"trades_queen\":",

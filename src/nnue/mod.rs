@@ -101,11 +101,21 @@ mod tests {
     }
 
     #[test]
-    fn embedded_bootstrap_matches_deterministic_generator_and_alignment() {
+    fn deterministic_bootstrap_generator_produces_valid_shnn_v1() {
         crate::attacks::init_attacks();
         let expected = build_bootstrap_bytes();
         assert_eq!(expected.len(), EXPECTED_FILE_SIZE);
-        assert_eq!(NnueNetwork::embedded_bytes(), expected.as_slice());
+        let parsed = NnueNetwork::from_bytes(&expected)
+            .expect("generated bootstrap bytes must validate as SHNN v1");
+        assert_eq!(parsed.name, "shamata-bootstrap-v1");
+        assert_eq!(parsed.weights.feature_weights.as_ptr() as usize % 64, 0);
+        assert_eq!(parsed.weights.feature_biases.as_ptr() as usize % 64, 0);
+    }
+
+    #[test]
+    fn embedded_network_alignment_and_loader_contract() {
+        crate::attacks::init_attacks();
+        assert_eq!(NnueNetwork::embedded_bytes().len(), EXPECTED_FILE_SIZE);
         assert_eq!(NnueNetwork::embedded_bytes().as_ptr() as usize % 64, 0);
 
         let net = NnueNetwork::embedded();

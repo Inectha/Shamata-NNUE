@@ -2080,6 +2080,9 @@ fn run_game_session(
                         shallow_scores: Vec::new(),
                         root_nodes: vec![(forced_mv, 1)],
                         depth_scores: vec![(forced_mv, vec![ev])],
+                        tb_hit: false,
+                        move_budget_ms: 0,
+                        ponder_hit: false,
                     };
                     (
                         forced_mv,
