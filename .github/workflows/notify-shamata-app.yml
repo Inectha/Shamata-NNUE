@@ -1,0 +1,40 @@
+name: Notify Shamata App on Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Shamata-NNUE tag, branch, or SHA to bundle'
+        required: false
+        default: 'main'
+
+jobs:
+  dispatch-app-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine target ref
+        id: ref
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "target=${{ inputs.ref }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "target=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trigger Inectha/Shamata sync-engine workflow
+        env:
+          GH_TOKEN: ${{ secrets.SHAMATA_APP_DISPATCH_TOKEN }}
+          TARGET_REF: ${{ steps.ref.outputs.target }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret SHAMATA_APP_DISPATCH_TOKEN is not set. Add a GitHub PAT with 'repo' scope in Settings -> Secrets and variables -> Actions so tag pushes can dispatch Inectha/Shamata."
+            exit 1
+          fi
+
+          gh api repos/Inectha/Shamata/dispatches \
+            -f event_type=engine-updated \
+            -F "client_payload[ref]=$TARGET_REF"
+          echo "Dispatched engine-updated for ref '$TARGET_REF' to Inectha/Shamata."
