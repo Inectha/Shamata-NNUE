@@ -67,7 +67,7 @@ pub fn active_network() -> Arc<NnueNetwork> {
         .clone()
 }
 
-/// Resets the active NNUE network to the compile-time embedded `nets/bootstrap.nnue`.
+/// Resets the active NNUE network to the compile-time embedded `nets/gen9_p26.nnue`.
 pub fn load_embedded_network() -> Result<Arc<NnueNetwork>, NnueError> {
     let net = NnueNetwork::embedded();
     *network_slot().write().expect("NNUE RwLock not poisoned") = net.clone();
@@ -119,7 +119,7 @@ mod tests {
         assert_eq!(NnueNetwork::embedded_bytes().as_ptr() as usize % 64, 0);
 
         let net = NnueNetwork::embedded();
-        assert_eq!(net.name, "shamata-bootstrap-v1");
+        assert_eq!(net.name, "shamata-gen9-p26");
         assert_eq!(net.weights.feature_weights.as_ptr() as usize % 64, 0);
         assert_eq!(net.weights.feature_biases.as_ptr() as usize % 64, 0);
 
@@ -130,7 +130,8 @@ mod tests {
     #[test]
     fn bootstrap_network_evaluates_symmetry_and_material_hierarchy() {
         crate::attacks::init_attacks();
-        let net = NnueNetwork::embedded();
+        let net = NnueNetwork::from_bytes(&build_bootstrap_bytes())
+            .expect("bootstrap bytes must validate as SHNN v1");
 
         let start = Board::startpos();
         assert_eq!(evaluate_board_full(&start, &net), 15);

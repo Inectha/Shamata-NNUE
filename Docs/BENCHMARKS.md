@@ -20,6 +20,8 @@ Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.
 | 2026-12-18 | `0.1.0-fase4` | NNUE `Chess768` `gen9_p26.nnue` | `2910193` | 1383 | 2104261 | Fase 4 (`SearchMemory`-hergebruik, NNUE WDL-kalibratie, `"eval_net"` in `SHAMATA_JSON`): exact gelijke `Objective` node-signature (`bootstrap` `3694232`), `63/63` tests groen |
 | 2026-12-19 | `0.1.0-rc.1-f5c` | NNUE `Chess768` `bootstrap.nnue` | `3694232` | 1779 | 2076577 | Fase 5C (`export_lichess.rs` + additieve `SHAMATA_JSON` 2.0 `tb_hit`/`move_budget_ms`/`ponder_hit`): exact gelijke `bootstrap` node-signature, `54/54` tests groen |
 | 2026-12-19 | `0.1.0-rc.1-f5b` | NNUE `Chess768` `gen9_p26.nnue` | `2910193` | 1684 | 1728143 | Lazy SMP check (`bench 11 1`: `9123484` nodes in `5396 ms`, `1690786 nps`); `CalmTempo10` (`2760480`) gerevert na `-4.1 Elo` |
+| 2026-12-19 | `0.1.0-rc.2` (R1) | NNUE `Chess768` `gen9_p26.nnue` (`EvalFile`) | `2910193` | 1300 | 2238610 | Schone rustige hertest bevestigt dat `1.728M` NPS in `rc.1-f5b` achtergrondlast was |
+| 2026-12-19 | `0.1.0` (R3a) | NNUE `Chess768` **`<embedded>` (`gen9_p26`)** | `2910193` | 1479 | 1967676 | Standalone audit na `<embedded>`-promotie (`55/55` tests + `66/66` lichess, `0` warnings) |
 
 *(Historische 6-FEN `bench 7 1` vóór audit-opschoning: `156565` nodes in `90 ms`, `1739611 nps`.)*
 

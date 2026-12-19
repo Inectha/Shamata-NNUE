@@ -1,6 +1,6 @@
 # Shamata NNUE — Architectuur & Binair Formaat (v1 Specificatie)
 
-> **Status:** Vastgelegd voor Fase 1 (`ARCH_ID = 1`).  
+> **Status:** Actief voor `0.1.0` GA (`ARCH_ID = 1`, `<embedded>` = `nets/gen9_p26.nnue`).  
 > Dit document vormt het bindende contract tussen de netwerktrainer (`bullet` / export-tooling) en de Rust-inferentie in `src/nnue/`. Gewichten, feature-indexering, kwantisatie en SIMD-afronding moeten bit-identiek overeenkomen.
 
 ---

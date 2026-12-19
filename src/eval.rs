@@ -22,10 +22,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startpos_evaluates_to_tempo() {
+    fn startpos_evaluates_symmetrically_within_opening_range() {
         crate::attacks::init_attacks();
-        let board = Board::startpos();
-        assert_eq!(evaluate(&board), TEMPO);
+        let w_board = Board::startpos();
+        let b_board =
+            Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1").unwrap();
+        let w_eval = evaluate(&w_board);
+        let b_eval = evaluate(&b_board);
+        assert_eq!(
+            w_eval, b_eval,
+            "startpos eval must be perspective-symmetric (w={w_eval}, b={b_eval})"
+        );
+        assert!(
+            (-150..=150).contains(&w_eval),
+            "expected sane NNUE startpos eval, got {w_eval}"
+        );
     }
 
     #[test]
@@ -34,15 +45,15 @@ mod tests {
         let board = Board::from_fen("4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1").unwrap();
         let w_eval = evaluate(&board);
         assert!(
-            w_eval > 800 && w_eval < 1050,
-            "expected ~+900 cp for white queen advantage, got {w_eval}"
+            w_eval > 800 && w_eval < 3_000,
+            "expected winning eval for white queen advantage, got {w_eval}"
         );
 
         let black_stm = Board::from_fen("4k3/8/8/8/8/8/4Q3/4K3 b - - 0 1").unwrap();
         let b_eval = evaluate(&black_stm);
         assert!(
-            b_eval < -800 && b_eval > -1050,
-            "expected ~-900 cp for black STM down a queen, got {b_eval}"
+            b_eval < -800 && b_eval > -3_000,
+            "expected losing eval for black STM down a queen, got {b_eval}"
         );
     }
 }

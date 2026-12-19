@@ -16,8 +16,8 @@ use crate::types::Color;
 #[repr(C, align(64))]
 struct AlignedEmbedded<const N: usize>([u8; N]);
 
-static EMBEDDED_BOOTSTRAP: AlignedEmbedded<EXPECTED_FILE_SIZE> =
-    AlignedEmbedded(*include_bytes!("../../nets/bootstrap.nnue"));
+static EMBEDDED_NETWORK: AlignedEmbedded<EXPECTED_FILE_SIZE> =
+    AlignedEmbedded(*include_bytes!("../../nets/gen9_p26.nnue"));
 
 /// Pure-POD 64-byte aligned weight tables allocated directly on the heap
 /// to prevent stack overflow (~790 KB) on Windows debug/test threads.
@@ -138,16 +138,16 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
 }
 
 impl NnueNetwork {
-    /// Returns the raw embedded `bootstrap.nnue` bytes (`64`-byte aligned).
+    /// Returns the raw embedded default network bytes (`nets/gen9_p26.nnue`, `64`-byte aligned).
     #[inline]
     pub fn embedded_bytes() -> &'static [u8] {
-        &EMBEDDED_BOOTSTRAP.0
+        &EMBEDDED_NETWORK.0
     }
 
-    /// Parses and validates the compile-time embedded bootstrap network.
+    /// Parses and validates the compile-time embedded default network.
     pub fn embedded() -> Arc<Self> {
         Self::from_bytes(Self::embedded_bytes())
-            .expect("embedded nets/bootstrap.nnue must conform to SHNN v1 spec")
+            .expect("embedded nets/gen9_p26.nnue must conform to SHNN v1 spec")
     }
 
     /// Loads and validates an external `.nnue` file from disk.

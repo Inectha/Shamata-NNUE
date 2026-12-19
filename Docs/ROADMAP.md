@@ -30,12 +30,16 @@
 ## Fase 5 — Zelf-Versterkende RL-Schaalsprong, Architectuurevolutie (`SHNN` v2) & Autonomous Readiness
 ### 5A — Deep Self-Play RL Flywheel (doorbreken HCE-plafond op `Chess768`)
 - [x] **Generatie-poort `gen10` getest (`5.36M–8.16M` posities):** GPU-runs `gen10_clean` (`8.16M`, `val_loss=0.002350`, SPRT `+1.2 ± 34.9 Elo`), `gen10_hce_g9` (`5.36M`, `val_loss=0.001909`, SPRT `-3.0 ± 23.7 Elo`), `gen10_hce_g9_g5` (`6.81M`, `val_loss=0.002039`) en `gen10_ft_g9` (fine-tune afgewezen). `gen9_p26` blijft sterkste net; les `[L10]` vastgelegd (vereist homogene diepe RL-data of externe SF-rescore).
-- [ ] **Schaalsprong `gen11` (`15M–25M` posities) & `<embedded>` promotie:** *Wacht op homogene `15M+` RL/SF-rescore dataset.* Testsplitsing in `src/nnue/mod.rs` (`deterministic_bootstrap_generator_produces_valid_shnn_v1` + `embedded_network_alignment_and_loader_contract`) is al **opgeleverd**.
+- [x] **Promotie `<embedded>` naar `gen9_p26.nnue` (`0.1.0` GA):** `src/nnue/network.rs` embedt nu `nets/gen9_p26.nnue` (`shamata-gen9-p26`, `789,570` B, 64-byte aligned); tests in `src/nnue/mod.rs` en `src/eval.rs` opgesplitst tussen bootstrap-generator en embedded `gen9_p26`. Standalone `fastchess` verificatie vs `shamata-0.20.0.exe` (`100g @ 2+0.02`, geen `EvalFile`): **`+52.5 ± 53.7 Elo` (`LOS 97.51%`, `57.50%`)**.
 
 ### 5B — Architectuursprong (`SHNN` v2) & Search Wave 2
-- [x] **`Docs/NNUE_SPEC.md` v2 Contract (`HalfKAv2-hm`, `12` king-buckets, `HL=768`, `8` output-buckets, Finny-tables):** Volledig gespecificeerd inclusief `AVX2` `i16`/`i32` overflow-bewijs (`96 * 16_516_350 = 1_585_569_600 < i32::MAX`) en exact binair formaat (`14_181_968 B`). *Rust runtime-implementatie bewust geparkeerd tot `gen11` (`>15M–20M` posities) per `[L07]`.*
+- [x] **`Docs/NNUE_SPEC.md` v2 Contract (`HalfKAv2-hm`, `12` king-buckets, `HL=768`, `8` output-buckets, Finny-tables):** Volledig gespecificeerd inclusief `AVX2` `i16`/`i32` overflow-bewijs (`96 * 16_516_350 = 1_585_569_600 < i32::MAX`) en exact binair formaat (`14_181_968 B`). *Rust runtime-implementatie bewust doorgeschoven naar `0.2.0` tot `gen11` (`>15M–20M` posities) per `[L07]`.*
 - [x] **Search Wave 2 (atomair getest + Lazy SMP):** (a) `CalmTempo10` getest & gerevert (`-4.1 ± 25.8 Elo`, `338g`, `LLR -0.31`); (b) `cap_hist` (`[[[i16; 6]; 64]; 12]`) geverifieerd in `SearchMemory`/`MovePicker`; (c) Lazy SMP `4T vs 1T` (`40g @ 3+0.03`, `Hash=64`): **`+202.6 ± 108.5 Elo` (`+25 =11 -4`, `76.25%`, `LOS 100.00%`)**.
 
 ### 5C — Lichess Feedback Loop, Studio 2.0 & CI-Pipeline — *Afgerond*
 - [x] **Lichess Hard-Position Exporter & Telemetrie:** Zero-dependency `src/bin/export_lichess.rs` met JSONL-parsing, `BOT`-filter, `volatility`/`tension`/`swing`-selectie, FEN-deduplicatie & unit tests (`2/2`); `69` harde posities geëxporteerd naar `data/hard_lichess.epd` (`0` parse errors).
 - [x] **Additieve `SHAMATA_JSON` 2.0 & Regressie-Tooling:** `tb_hit`, `move_budget_ms` en `ponder_hit` additief toegevoegd aan `SearchResult` en `SHAMATA_JSON` (backwards-compatibility unit tests groen) + `tools/dev.ps1 -EvalFile` geverifieerd.
+
+## `0.2.0` — Geplande Vervolgfase (Na `0.1.0` GA)
+- [ ] **Schaalsprong `gen11` (`15M–25M` posities):** Homogene diepe RL-dataset of externe Stockfish-rescore om voorbij het HCE-teacher plafond (`gen9_p26`) te breken (`[L10]`).
+- [ ] **`SHNN` v2 Runtime (`HalfKAv2-hm`, `HL=768`, `8` output-buckets, Finny-tables):** Pas starten zodra `gen11` (`>15M–20M` posities) beschikbaar is (`[L07]`).
