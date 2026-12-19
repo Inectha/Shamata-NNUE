@@ -45,7 +45,7 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 1. Download and extract the archive matching your OS/CPU.
 2. Open your UCI chess GUI (**En Croissant**, **Shredder**, **Arena**, **Lucas Chess**, **ChessBase**, **Cute Chess**, or **Shamata GUI**).
 3. Add **`shamata.exe`** (or `./shamata` on Linux) as a UCI engine.
-4. By default `EvalFile = <embedded>` uses the compile-time embedded bootstrap network so the engine works immediately out of the box. Point `EvalFile` to any compatible trained `.nnue` network (e.g. `nets/gen9_p26.nnue`) for full tournament strength.
+4. By default `EvalFile = <embedded>` uses the compile-time embedded **`gen9_p26.nnue`** (`shamata-gen9-p26`) network, so the engine plays at full tournament strength immediately out of the box with no external files required. Point `EvalFile` to any compatible `SHNN` v1 `.nnue` network to experiment with alternate nets.
 5. *(Optional)* Enable `OwnBook = true` with `BookFile` pointing to a Polyglot `.bin` book, and point `SyzygyPath` to your 3/4/5-piece `.rtbw`/`.rtbz` tablebase directory.
 
 ---
@@ -81,6 +81,8 @@ All matches are recorded in [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md). Key mileston
 | `0.1.0-f3.4` (`FractionalLmr1024`) | `f3.2-base` (`gen9_p26`) | `2+0.02` | 1300 | **`+24.9 ± 14.4`** | `LLR +2.98` (`99.97%`) | **SPRT H1 Pass (`-8.5%` nodes)** |
 | **`0.1.0-fase3-base` (`gen9_p26`)** | **`shamata-0.20.0.exe` (HCE)** | **`2+0.02`** | **200** | **`+90.6 ± 40.3`** | **`LOS 100.0%`** | **`62.75%` score vs classical HCE** |
 | `0.1.0-fase4` (`HumanGM` vs `Objective`) | `Objective` (`gen9_p26`) | `5+0.05` | 400 | `-1.7 ± 23.8` | — | **HumanGM parity** (`4` vs `6` `≥200 cp` blunders) |
+| `0.1.0-rc.1-f5b` (`Shamata-4T`) | `Shamata-1T` (`gen9_p26`) | `3+0.03` | 40 | **`+202.6 ± 108.5`** | `LOS 100.0%` | **Lazy SMP scaling** (`76.25%`, `Hash=64`) |
+| **`0.1.0` (`<embedded>` standalone)** | **`shamata-0.20.0.exe` (HCE)** | **`2+0.02`** | **100** | **`+52.5 ± 53.7`** | **`LOS 97.5%`** | **Standalone GA verified** (no `EvalFile`) |
 
 ### Canonical 32-FEN Benchmark (`bench 9 1`, Release Build)
 
@@ -91,7 +93,8 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | `0.1.0-fase1b` | `bootstrap.nnue` (Scalar) | `4,952,705` | — | `1,970,049` | `1.00×` scalar baseline |
 | `0.1.0-fase1b` | `bootstrap.nnue` (AVX2) | `4,952,705` | `2,120` | `2,336,181` | `1.19×` speedup, bit-identical |
 | `0.1.0-d1-gen9` | `gen9_p26.nnue` (AVX2) | `3,165,408` | `1,470` | `2,153,338` | `ARCH_ID = 1` + D1 search tuning |
-| **`0.1.0-fase4`** | **`gen9_p26.nnue` (AVX2)** | **`2,910,193`** | **`1,383`** | **`2,104,261`** | `corr16k` + `lmr1024` + NNUE WDL |
+| `0.1.0-fase4` | `gen9_p26.nnue` (AVX2) | `2,910,193` | `1,383` | `2,104,261` | `corr16k` + `lmr1024` + NNUE WDL |
+| **`0.1.0` (GA)** | **`<embedded>` `gen9_p26.nnue` (AVX2)** | **`2,910,193`** | **`1,320`** | **`2,204,691`** | **Standalone release binary (`release/shamata-0.1.0.exe`)** |
 
 ---
 
@@ -184,6 +187,7 @@ Every push, pull request, version bump, and release tag is automated with GitHub
     - **`v0.1.0-rc.1`**, **`v0.2.0-beta.1`**, **`v0.2.0-alpha.1`** → published as a **GitHub Pre-release (Release Candidate)**
     - **`v0.1.0`**, **`v0.2.0`** → published as a **Latest Stable GitHub Release**
   - Builds **Windows x64 portable**, **Windows x64 AVX2/v3**, **Linux x64**, generates **`SHA256SUMS.txt`**, and writes automatic release notes.
+- **Shamata App Auto-Sync ([`.github/workflows/notify-shamata-app.yml`](.github/workflows/notify-shamata-app.yml)):** Dispatches `repository_dispatch` (`engine-updated`) to [`Inectha/Shamata`](https://github.com/Inectha/Shamata) on every `v*` tag push (requires `SHAMATA_APP_DISPATCH_TOKEN` secret with `repo` scope).
 
 ### Bumping a Version Locally
 
@@ -204,10 +208,12 @@ powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.1.0
 ```text
 Shamata-NNUE/
 ├── assets/                 # Logo emblem & Windows application icon (.ico)
-├── nets/bootstrap.nnue     # Compile-time embedded bootstrap network (SHNN v1)
+├── nets/
+│   ├── gen9_p26.nnue       # Compile-time embedded default network (SHNN v1)
+│   └── bootstrap.nnue      # Deterministic reference bootstrap network
 ├── src/
 │   ├── nnue/               # Accumulator stack, SHNN v1 loader, AVX2 & scalar SIMD
-│   ├── bin/                # datagen, train_nnue, shamata_lichess
+│   ├── bin/                # datagen, train_nnue, export_lichess, shamata_lichess
 │   ├── search.rs           # PVS, Lazy SMP, LMR, CorrHist, pruning
 │   ├── movegen.rs          # Plain Magic Bitboards & legal move generation
 │   ├── human.rs            # HumanGM risk evaluation, WDL & SHAMATA_JSON

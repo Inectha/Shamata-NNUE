@@ -3,6 +3,22 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [0.1.0] - 2026-12-19
+
+### First Stable Standalone NNUE Release
+- **Embedded `gen9_p26.nnue` Default Network:** Promoted `nets/gen9_p26.nnue` (`shamata-gen9-p26`, `789,570` B, 64-byte aligned, `0` bytes extra binary size) to compile-time `<embedded>` default. `shamata.exe` now runs at full tournament strength out of the box with no external `.nnue` file required (`nets/bootstrap.nnue` and `build_bootstrap_bytes()` remain as deterministic test references).
+- **Verified Standalone Performance & Strength:**
+  - `release/shamata-0.1.0.exe` `bench 9 1`: **`2,910,193` nodes** in `1,320 ms` (**`2,204,691 nps`**).
+  - Standalone `<embedded>` vs `shamata-0.20.0.exe` (`100` games @ `2+0.02`, no `EvalFile`): **`+52.5 ± 53.7 Elo`** (`+47 =21 -32`, `57.50%`, `LOS 97.51%`).
+  - Node-identical `gen9_p26` + Phase 3 vs `shamata-0.20.0.exe` (`200` games @ `2+0.02`): **`+90.6 ± 40.3 Elo`** (`LOS 100.0%`).
+  - Lazy SMP `4T vs 1T` (`40` games @ `3+0.03`, `Hash=64`): **`+202.6 ± 108.5 Elo`** (`LOS 100.0%`).
+- **Quality Gates:** `tools/dev.ps1 -Action audit` green (`0` warnings, `55/55` tests), `cargo test --features lichess` green (`66/66` tests), CI (`main`) & multi-platform `Build & Publish Release` (`v0.1.0`) green.
+- **GitHub & Shamata App Integration:** Tracked `nets/gen9_p26.nnue` in git (`.gitignore` allowlist) and added `.github/workflows/notify-shamata-app.yml` to dispatch `engine-updated` to `Inectha/Shamata` on `v*` tags.
+
+### Deferred to `0.2.0`
+- `gen11` (`15M–25M` homogeneous RL / Stockfish-rescore dataset) per `[L10]`.
+- `SHNN` v2 runtime (`HalfKAv2-hm`, `12` king buckets, `HL=768`, `8` output buckets, Finny-tables) per `[L07]`.
+
 ## [0.1.0-rc.2] - 2026-12-19
 
 ### Added
