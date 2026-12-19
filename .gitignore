@@ -12,9 +12,10 @@ tools/openings.epd
 tools/__pycache__/
 config.json
 
-# Neural networks (ignore large trained nets, keep compile-time embedded bootstrap)
+# Neural networks (ignore large trained nets, keep compile-time embedded network & bootstrap)
 *.nnue
 !nets/bootstrap.nnue
+!nets/gen9_p26.nnue
 *.bullet
 *.bin
 
