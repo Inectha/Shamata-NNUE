@@ -3,6 +3,18 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [0.1.0-rc.2] - 2026-12-19
+
+### Added
+- **Lichess Hard-Position Exporter (`src/bin/export_lichess.rs`):** Zero-dependency JSONL exporter filtering `BOT` games for high `volatility_cp`, `tension_cp`, and eval swings with FEN deduplication and unit tests (`2/2`). Exported `69` hard positions to `data/hard_lichess.epd`.
+- **Additive `SHAMATA_JSON` 2.0 Telemetry:** Added `tb_hit`, `move_budget_ms`, and `ponder_hit` to `SearchResult` and `SHAMATA_JSON` output with backwards-compatibility unit tests.
+- **`SHNN` v2 Architecture Contract (`Docs/NNUE_SPEC.md` Section 7):** Full specification for `HalfKAv2-hm` (`12` horizontally mirrored king buckets, `HL = 768`, `8` output buckets, `AVX2` `i16`/`i32` overflow proof, and `SearchMemory` Finny-tables).
+
+### Validated & Changed
+- **Lazy SMP Multi-Core Scaling Verified:** `Shamata-4T` vs `Shamata-1T` (`40` games @ `3+0.03`, `Hash=64`, `gen9_p26.nnue`): **`+202.6 ± 108.5 Elo`** (`+25 =11 -4`, `76.25%`, `LOS 100.00%`).
+- **Bootstrap & Embedded Tests Split:** Split `src/nnue/mod.rs` test into `deterministic_bootstrap_generator_produces_valid_shnn_v1` and `embedded_network_alignment_and_loader_contract` (`55/55` tests passing).
+- **Phase 5A/5B Honest Gates Logged:** `gen10` (`gen10_clean` `+1.2 Elo`, `gen10_hce_g9` `-3.0 Elo`) and `CalmTempo10` (`-4.1 Elo`, reverted) documented in `Docs/SPRT_LOG.md` and `Docs/PM_LESSONS.md` (`[L10]`). Search strength matches `v0.1.0-rc.1` (`bench 9 1`: `3694232` bootstrap / `2910193` `gen9_p26.nnue`).
+
 ## [0.1.0-rc.1] - 2026-12-19
 
 ### Added
