@@ -3,6 +3,18 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [0.2.0] - 2026-12-19
+
+### Stronger Embedded Net (`gen11_c768.nnue`) & `SHNN` v2 Runtime Readiness
+- **Embedded `gen11_c768.nnue` Default Network:** Upgraded compile-time `<embedded>` network to `nets/gen11_c768.nnue` (`20.28M` pure self-play RL positions, `789,570` B, 64-byte aligned, `SHNN` v1).
+- **Verified Strength & Search Efficiency:**
+  - `bench 9 1`: **`2,418,143` nodes** in `1,151 ms` (**`2,100,906 nps`**, `-16.9%` nodes vs `0.1.0`).
+  - `0.2.0` vs `0.1.0` (`400` games @ `2+0.02`): **`+95.3 ± 29.1 Elo`** (`63.38%`, `LOS 100.0%`).
+  - `0.2.0` vs `shamata-0.20.0.exe` (`200` games @ `2+0.02`): **`+100.0 ± 45.1 Elo`** (`64.00%`, `LOS 100.0%`).
+  - Lazy SMP `4T vs 1T` (`40` games @ `3+0.03`, `Hash=64`): **`+214.9 ± 87.2 Elo`** (`77.50%`, `LOS 100.0%`).
+- **`SHNN` v2 Runtime Infrastructure (`src/nnue/v2.rs`):** Added `HalfKAv2-hm` (`12` mirrored king buckets, `HL=768`, `8` output buckets) inference & Finny-tables ready for `50M+` training runs in `0.3.0`.
+- **Quality Gates:** `69/69` unit tests passing, `tools/dev.ps1 -Action audit` green, and bundled in [Inectha/Shamata-GUI](https://github.com/Inectha/Shamata-GUI).
+
 ## [0.1.0] - 2026-12-19
 
 ### First Stable Standalone NNUE Release

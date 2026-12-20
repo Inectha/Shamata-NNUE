@@ -1,6 +1,6 @@
-# Shamata NNUE — Concept-, Architectuur- & Visiedocument
+# Shamata NNUE — Concept-, Architectuur- & Visiedocument (`v0.2.0 → v1.0`)
 
-> **Doel van dit document:** Dit document legt het volledige concept, de architectuur, de trainingspijplijn en de ontwerpprincipes van **Shamata NNUE** uitputtend vast. Het fungeert als **kompas en bewaker** voor alle verdere ontwikkeling van de engine, datageneratie, NNUE-training, search-afstemming en GUI/Studio-integratie, zodat elke optimalisatie en nieuwe feature trouw blijft aan de kernidentiteit van Shamata.
+> **Doel van dit document:** Dit document legt het volledige concept, de architectuur, de trainingspijplijn, het `SHAMATA_JSON`-contract en de ontwerpprincipes van **Shamata NNUE** uitputtend vast. Het fungeert als **kompas en bewaker** naast het zustercharter van de GUI ([SHAMATA_CONCEPT.md](../../Shamata/SHAMATA_CONCEPT.md)) zodat engine, netwerktraining en Studio-werkbank één samenhangend geheel vormen.
 
 ---
 
@@ -8,7 +8,9 @@
 
 **Shamata NNUE** (vanaf versie `0.1.0`) is een **100% originele UCI-schaakengine in Rust**, voortgekomen uit de klassieke Hand-Crafted Evaluation (HCE) engine **Shamata Chess Engine** (`..\Shamata Chess Engine\release\shamata-0.20.0.exe` als harde Elo-baseline).
 
-Waar de klassieke Shamata-lijn liet zien hoe ver een zuivere HCE-engine kan reiken, liep HCE op een gegeven moment tegen het bekende complexiteits- en onderhoudsplafond aan: handmatige evaluatietermen worden steeds duurder om te berekenen en moeilijker om zonder regressies te balanceren. **Shamata NNUE** doorbreekt dat plafond door de klassieke HCE-evaluatie te vervangen door een eigen, cache-vriendelijk **NNUE-netwerk** (`SHNN`) mét behoud van hoge zoeksnelheid (`2.34M NPS` AVX2 op `bench 9 1` tegenover `1.62M NPS` voor `shamata-0.20.0.exe`, oftewel **+44% sneller**), zónder het onderscheidende karakter van Shamata op te geven.
+Waar de klassieke Shamata-lijn liet zien hoe ver een zuivere HCE-engine kan reiken, liep HCE op een gegeven moment tegen het bekende complexiteits- en onderhoudsplafond aan: handmatige evaluatietermen worden steeds duurder om te berekenen en moeilijker om zonder regressies te balanceren. **Shamata NNUE** doorbreekt dat plafond door de klassieke HCE-evaluatie te vervangen door een eigen, cache-vriendelijk **NNUE-netwerk** (`SHNN` v1 `gen11_c768.nnue` in `0.2.0`: **`+95.3 ± 29.1 Elo`** boven `0.1.0` en **`+100.0 ± 45.1 Elo`** boven `shamata-0.20.0.exe`, `LOS 100.00%`, `2.101M NPS` AVX2 op `bench 9 1`), zónder het onderscheidende karakter van Shamata op te geven.
+
+In het bredere ecosysteem kiest Shamata NNUE bewust positie naast **Stockfish** (maximale centipawns op één machinepad), **Lc0** (zwaar GPU-afhankelijk netwerk) en **Maia** (puur menselijk imitatiemodel onder topsterkte): Shamata combineert CCRL-waardige alpha-beta + NNUE-kracht met een praktische Super-GM-, sparring- en broadcastlaag op één snelle Rust-zoekkern.
 
 De missie van Shamata NNUE is bewust **tweeledig**:
 
@@ -78,7 +80,8 @@ flowchart TB
 | `src/types.rs`, `src/bitboard.rs`, `src/attacks.rs`, `src/zobrist.rs` | Primitieven (`Color`, `Piece`, `Move` met `to_uci`), 64-bit bitboard-operaties, Plain Magic Bitboards en Zobrist-sleutels. |
 | `src/board.rs`, `src/movegen.rs`, `src/see.rs` | 64-bit bitboards + mailbox, FEN-parsing/export, incrementele Zobrist-hash en spelfase (`phase`), stack-gealloceerde `MoveList`, getrapte `MovePicker`, `perft`-gevalideerde legale zetgeneratie en Static Exchange Evaluation (`see_ge`). |
 | `src/nnue/mod.rs` | NNUE-contract (`ARCH_ID = 1`, `768 -> 512` dual-perspective, `QA = 255`, `QB = 64`, `OUT_WEIGHT_MAX = 127`, `EVAL_SCALE = 400`), `Chess768` feature-indexering, thread-veilige `Arc<NnueNetwork>` opslag (`ACTIVE_NETWORK`), en unit-test suites. |
-| `src/nnue/network.rs` | 64-byte aligned `NnueWeights` (direct op de heap gealloceerd via `alloc_zeroed` -> `Box`), `"SHNN"` v1 binaire parser & validator, embedded `nets/bootstrap.nnue`, en deterministische bootstrap-generator. |
+| `src/nnue/network.rs` | 64-byte aligned `NnueWeights` (direct op de heap gealloceerd via `alloc_zeroed` -> `Box`), `"SHNN"` v1/v2 binaire parser & validator, embedded `nets/gen11_c768.nnue` (`"gen11-c768-20m"` in `0.2.0`), en deterministische bootstrap-generator. |
+| `src/nnue/v2.rs` | `SHNN` v2 (`ARCH_ID = 2`, `HalfKAv2-hm` 9.216 features, `HL = 768`, `8` output-buckets, perspective-split lazy Finny-tables), gereed en geïsoleerd voor `0.3.0`. |
 | `src/nnue/accumulator.rs` | 64-byte aligned dual-perspective `Accumulator`, compacte `DirtyPiece`-delta's (`None`, `Add1Sub1`, `Add1Sub2`, `Add2Sub2`) en zero-allocation `AccumulatorStack` (`ACC_STACK_SIZE = 128`). |
 | `src/nnue/simd.rs` | Overflow-veilige `(x * w) * x` `SCReLU` forward-pass in scalar referentie én 4x-unrolled `AVX2` (`_mm256_mullo_epi16` + `_mm256_madd_epi16` + `i64` reductie), plus gefuseerde `DirtyPiece` accumulator-kernels. |
 | `src/eval.rs` | Standalone `eval::evaluate(&Board)` via `nnue::evaluate_board_full` voor `human.rs` en diagnostics, plus `TEMPO = 15`. |
@@ -106,9 +109,9 @@ De zoekkern implementeert moderne CCRL-waardige Principal Variation Search (PVS)
 - **Iterative Deepening & Aspiration Windows**, uitgebreid met **MultiPV 2.0** (gelijke dieptegarantie per kandidaat + per-lijn aspiration windows + dieptetrajectorieën in `SearchResult.depth_scores`).
 - **Selectiviteit & Pruning:** Reverse Futility Pruning (RFP met koningszone-bewaking), Razoring, Null Move Pruning (NMP met verificatiezoektocht bij diepte `>= 12`), SEE-filtered ProbCut (`depth >= 6`), Late Move Pruning (LMP), Futility Pruning, Quiet History Pruning, en SEE-pruning op slechte captures (`depth <= 3`).
 - **Tactische veiligheid & Extensies:** Direct Check Guard (beschermt stille schaakzetten op lage diepte), Singular Extensions (+ Double en Negative Extensions), en Passed Pawn Push Extension (7e rij).
-- **Move Ordering & LMR:** Getrapte `MovePicker` (TT-zet → goede tactische zetten via SEE → killers/countermove/quiets → slechte slagen), Logarithmic LMR (`lmr_base`) met correcties voor PV, `improving`, `cut_node`, TT-capture, killer/countermove, koningszone-dreiging, `is_calm_node` en `quiet_hist_total`, gevoed door Killer moves, Countermove heuristic, Butterfly History en **1/2/4-ply Continuation History** met gravity/malus.
-- **Evaluatie-kalibratie in Search:** **Dual Correction History** (`pawn_corr_hist` + `non_pawn_corr_hist`, `CORR_SIZE = 4_096` per kleur, `CORR_GRAIN = 256`) corrigeert systematische statische NNUE-afwijkingen per pionnenstructuur en stukkenconstellatie.
-- **Multi-Core Lazy SMP:** `SearchPool` hergebruikt `SearchMemory` per worker-thread zodat historie-, continuatie- en correctietabellen én `AccumulatorStack` warm blijven tussen zetten.
+- **Move Ordering & LMR:** Getrapte `MovePicker` (TT-zet → goede tactische zetten via SEE → killers/countermove/quiets → slechte slagen), **Fractional LMR** (`LMR_SCALE = 1024`, `+24.9 ± 14.4 Elo`) met correcties voor PV, `improving`, `cut_node`, TT-capture, killer/countermove, koningszone-dreiging, `is_calm_node` en `quiet_hist_total`, gevoed door Killer moves, Countermove heuristic, Butterfly History, `cap_hist` en **1/2/4-ply Continuation History** met gravity/malus.
+- **Evaluatie-kalibratie & Tijdbeheer in Search:** **Multi-Table 16K `CorrectionHistory`** (`pawn_corr_hist` + gesplitste W/B `non_pawn_corr_hist`, `CORR_SIZE = 16_384`, `+9.3 ± 9.4 Elo`, `-12.1%` nodes) corrigeert systematische statische NNUE-afwijkingen; **Node-TM** (`compute_effective_soft_ms` + `pv1_root_nodes`) stuurt tijd naar complexe wortelposities.
+- **Multi-Core Lazy SMP:** `SearchPool` hergebruikt `SearchMemory` per worker-thread zodat historie-, continuatie- en correctietabellen én `AccumulatorStack` warm blijven tussen zetten (`4T vs 1T = +214.9 ± 87.2 Elo`, `LOS 100.00%`).
 
 ---
 
@@ -131,10 +134,10 @@ Het bindende contract tussen trainer en Rust-inferentie is vastgelegd in [NNUE_S
   - `Board` bevat **nul** NNUE-velden (`Board::clone()` en `perft` raken geen NNUE-geheugen).
   - `NnueWeights` (~790 KB) wordt rechtstreeks op de heap gealloceerd (`alloc_zeroed` -> `Box`, 64-byte aligned) om stack-overflow op Windows debug/test-threads uit te sluiten (`[L01]`).
   - `AccumulatorStack` op `Searcher` (`ACC_STACK_SIZE = 128`) slaat per ply alleen een compacte `DirtyPiece` op en materialiseert pas bij daadwerkelijke `evaluate_nnue()`-aanroep via gefuseerde AVX2-kernels (`Add1Sub1`, `Add1Sub2`, `Add2Sub2`).
-- **Binair `"SHNN"` v1 Formaat:** 64-byte header + `789,506` bytes payload = exact `789,570` bytes. Standaard ingebed via 64-byte aligned `include_bytes!("../../nets/bootstrap.nnue")` (en later het sterkste gepromoveerde netwerk), live wisselbaar via UCI `EvalFile` met volledige dimensie-, grootte- en range-validatie en veilige fallback.
+- **Binair `"SHNN"` v1 Formaat (`0.2.0` actief):** 64-byte header + `789,506` bytes payload = exact `789,570` bytes. Standaard ingebed via 64-byte aligned `include_bytes!("../../nets/gen11_c768.nnue")` (`20.28M` pure RL-posities, `+68.6 ± 39.3 Elo` vs `gen9_p26`), live wisselbaar via UCI `EvalFile` met volledige dimensie-, grootte- en range-validatie.
 
-### 5.3 Toekomstvast Evolutiepad
-De 64-byte `"SHNN"`-header bevat al `arch_id`, `input_features`, `hl_size` en `output_buckets` zodat latere architectuurstappen (materiaal-output-buckets, bredere hidden layers `HL = 768/1024`, en `HalfKAv2` king-buckets met Finny-tables) zonder formaatbreuk geïntroduceerd kunnen worden. **Belangrijke les uit Fase C:** bredere netwerken en gesplitste output-buckets worden uitsluitend ingezet zodra het trainingsdatavolume groot genoeg is (`>= 15M–20M+` posities) zodat bucket-starvation en NPS-verlies de eval-winst niet tenietdoen.
+### 5.3 Toekomstvast Evolutiepad (`SHNN` v2 in `0.3.0`)
+De 64-byte `"SHNN"`-header ondersteunt naast v1 ook **`SHNN` v2 (`ARCH_ID = 2`, `src/nnue/v2.rs`)**: `HalfKAv2-hm` (`12` horizontaal gespiegelde king-buckets → `9,216` features), `HL = 768`, `8` materiaal-output-buckets en perspective-split lazy Finny-tables (`24` slots per perspectief, `14,181,968` bytes). V1 en V2 zijn geïsoleerd via `enum NnueState` (`0` V1-regressie). **Belangrijke les (`[L13]`):** `gen12_v2` (`7.08M` params) overfitte op `20.28M` posities (`-115.2 ± 43.0 Elo` vs `gen11_c768`). Daarom blijft `SHNN` v1 actief in `0.2.0` en schakelt `SHNN` v2 pas in bij `0.3.0` op `50M–100M+` pure RL-posities (samen met `AVX-512`/`VNNI`).
 
 ---
 
@@ -152,11 +155,11 @@ Voor topkandidaten uit `MultiPV` voert `decide_human_move` TT-warme ondiepe risi
 - **`practical_cp`:** Weegt `objective_cp` af tegen `fragility_penalty`, `tension_penalty`, `opp_pressure_bonus`, `conversion_bonus` en `style_cp`.
 
 ### 6.2 Strikte Beslisregels & Elo-Kalibratie (`select_move`)
-- **Volle GM-sterkte (`!UCI_LimitStrength && TimePressure < 40`):** Wijkt nooit af bij geforceerd mat (`|obj_cp| > MATE_THRESHOLD`), beschermt gewonnen stellingen (`>= +200 cp` zakt nooit onder `+185 cp`), en kiest alleen een praktisch alternatief binnen **`GM_MAX_DROP_CP = 12 cp`** als `practical_cp >= obj_best.practical_cp + 8` én er aantoonbaar minder fragiliteit of hogere `OppPressure` is.
+- **Volle GM-sterkte (`!UCI_LimitStrength && TimePressure < 40`):** Wijkt nooit af bij geforceerd mat (`|obj_cp| > MATE_THRESHOLD`), beschermt gewonnen stellingen (`>= +200 cp` zakt nooit onder `+185 cp`), en kiest alleen een praktisch alternatief binnen **`GM_MAX_DROP_CP = 12 cp`** als `practical_cp >= obj_best.practical_cp + 8` én er aantoonbaar minder fragiliteit of hogere `OppPressure` is. **Blitz-les (`[L14]`):** op `gen11_c768` (`5+0.05`) kostte `MultiPV = 3` in `HumanGM` `-79.5 ± 42.2 Elo` vs `Objective`; op korte blitzklokken wordt `MultiPV`/selectiviteit daarom verder aangescherpt richting `0.2.1`/`0.3.0`.
 - **Sparring (`UCI_LimitStrength` of `TimePressure >= 40`):** Gebruikt vloeiende softmax-selectie via `elo_temperature` en `elo_max_drop_cp` over geschikte kandidaten binnen de Elo-marge, met mat-bescherming.
 
 ### 6.3 `ObjWDL`, `HumanWDL`, `Style`, `SparringFocus` & Klokmanagement
-- **`compute_objective_wdl(cp)` vs. `compute_human_wdl(cp, sharpness, elo, time_pressure)`:** Vertaalt centipawns naar Win/Draw/Loss-promilles (`som = 1000`). Waar `ObjWDL` de empirisch op NNUE (`gen9_p26`, `EVAL_SCALE = 400`) gekalibreerde GM-referentie geeft (`a = 200.0`, `b = 105.0`), schaalt `HumanWDL` mee vanaf het `(200.0, 115.0)`-anker en krimpt de remiseband naarmate `sharpness`, `time_pressure` of de `UCI_Elo`-afstand tot `2750` groter wordt.
+- **`compute_objective_wdl(cp)` vs. `compute_human_wdl(cp, sharpness, elo, time_pressure)`:** Vertaalt centipawns naar Win/Draw/Loss-promilles (`som = 1000`). `ObjWDL` (`a = 200.0`, `b = 105.0`) en `HumanWDL` (`(200.0, 115.0)`-anker) zijn in `0.1.0` geijkt op `gen9_p26`; herijking op `gen11_c768`-PGN's (`[L09]`) staat ingepland in `M5` vóór de `0.2.0`-tag.
 - **`Style` & `SparringFocus` los van HCE:** In Shamata NNUE sturen `Style` (`Balanced`, `Attack`, `Defense`, `Practical`) en `SparringFocus` (`Normal`, `TestDefense`, `TestEndgame`, `TestTactics`) uitsluitend via zoek- en bordgeometrische signalen (schaakgeven, benadering van de vijandelijke koning, dameruil, rokade, tactische `tension_cp`), zonder enige afhankelijkheid van HCE-scalars.
 - **Klok- & Tijdmanagement (`compute_move_budget` in `src/uci.rs`):** Dempt openingstijd (`<= 6` zetten: `65%`), schaalt op spelfase en relatieve klokbalans, beveiligt tijdnood (`< 5s`) en berekent `auto_tp` (`0..100`, met `+15%` bonus als de tegenstander `> 3x` meer tijd heeft).
 
@@ -166,8 +169,9 @@ Voor topkandidaten uit `MultiPV` voert `decide_human_move` TT-warme ondiepe risi
 
 ### 7.1 `SHAMATA_JSON`-Contract
 Wanneer `BroadcastJson = true` actief is, zendt Shamata NNUE regels in het formaat `info string SHAMATA_JSON {...}` uit (100% backwards-compatible en strikt additief):
-- **Top-level velden:** `live`, `depth`, `nodes`, `sharpness` (`0..100`), `sharpness_label` (`"Calm"`, `"Balanced"`, `"Sharp"`, `"Critical / Knife-Edge"`), `obj_wdl` (`[w, d, l]`), `human_wdl` (`[w, d, l]`), `engine_move`, `human_move`, `human_mode`, `style`, `time_pressure`, `limit_strength`, `elo`, `sparring_focus`, `eval_net`, `headline`, `candidates[]`.
+- **Top-level velden:** `live`, `depth`, `nodes`, `sharpness` (`0..100`), `sharpness_label` (`"Calm"`, `"Balanced"`, `"Sharp"`, `"Critical / Knife-Edge"`), `obj_wdl` (`[w, d, l]`), `human_wdl` (`[w, d, l]`), `engine_move`, `human_move`, `human_mode`, `style`, `time_pressure`, `limit_strength`, `elo`, `sparring_focus`, `eval_net`, `tb_hit`, `move_budget_ms`, `ponder_hit`, `headline`, `candidates[]`.
 - **Per kandidaat in `candidates[]` (tot 6 kandidaten):** `move`, `depth`, `obj_cp`, `practical_cp`, `risk`, `fragility`, `volatility_cp`, `depth_jump`, `own_gap`, `opp_gap`, `root_nodes`, `trades_queen`, `computer_move`, `pv` (tot 8 UCI-zetten), `reason`.
+- **Cross-Team Sync & Native Lichess Bot:** Vóór bundling in `..\Shamata` controleert het team SHA-256, `SHAMATA_JSON`-compatibiliteit met `electron/uciManager.ts` + `src/types/chess.ts` en of de versie op `Inectha/Shamata-NNUE` getagd is (`AGENTS.md` §6, anti-downgrade guard). De optionele `shamata_lichess.exe` (`--features lichess`, `src/bin/shamata_lichess.rs`) houdt `shamata.exe` 100% netwerkvrij en combineert `auto_mode_by_opponent` (`HumanGM` vs mensen, `Objective` vs `BOT`s) met Lichess Cloud 7-piece Syzygy.
 
 > [!TIP]
 > **Studio-compositiepatroon:** Een app of UI kan `HumanMode = false` combineren met `BroadcastJson = true`. Shamata NNUE speelt dan zelf zijn puur objectieve topzet (`result.best_move`), maar berekent en streamt op de achtergrond wél de volledige `HumanGM`-analyse, `HumanWDL` en `SHAMATA_JSON`.
@@ -241,3 +245,11 @@ Gebruik deze checklist bij elke toekomstige wijziging aan engine, netwerk, train
 8. **Houd `TelemetryLog` Standaard `<empty>`:** Voorkom bestandslocks en OneDrive-sync-conflicten tijdens parallelle `fastchess` SPRT-runs en `datagen`.
 9. **Voorkom Echo-Chamber & Overfitting in Training:** Train pas op zelf-gegenereerde NNUE-partijen wanneer het netwerk sterker is dan de baseline, en meet elke kandidaat via `fastchess` in plaats van blind te staren op `val_loss`.
 10. **Één Atomische Patch + Volledige Audit per Stap:** Elke wijziging doorloopt `.\tools\dev.ps1 -Action audit` en wordt feitelijk vastgelegd in de levende documentatie en `Docs/PM_LESSONS.md`.
+
+---
+
+## 11. Noordster (`v0.2.0 → v0.3.0 → v1.0`)
+
+- **`0.2.0` (Afronding M5 & Release-Sync):** Embedded `gen11_c768.nnue` (`+95.3 Elo` vs `0.1.0`), afronden openstaande `P1/P2`-fixes (o.a. `syzygy.rs` 50-zetten/`cursed-win` contract dat 1-op-1 aansluit op GUI-invariant §4.3, V2-allocatie/header guard, `train_gpu.py` validatie), `ObjWDL`/`HumanWDL`-herijking op `gen11_c768` en schone `v0.2.0`-tag op `Inectha/Shamata-NNUE`.
+- **`0.3.0` (Architectuursprong):** `SHNN` v2 (`HalfKAv2-hm`, `HL = 768`, `8` output-buckets, Finny-tables) hertrainen op `>= 50M–100M+` pure RL-posities; Search Wave 4 (`tt_pv`, `cont_corr_hist`) op het v2-netwerk; `HumanGM` blitz/selectiviteit fix (`[L14]`); `AVX-512`/`VNNI`, multi-layer NNUE (`L2`) en SPSA-tuning.
+- **`v1.0` (Volledige Evolutie):** Volwassen CCRL-sterke `SHNN` v2/L2-engine die naadloos als vaste kern in Shamata GUI `v2.0` draait voor verklaarbare grootmeester-analyse, training en Lichess-spel.

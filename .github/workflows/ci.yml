@@ -9,6 +9,10 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: nnue-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -45,6 +49,23 @@ jobs:
           cargo test --release
           cargo test --release --features lichess --bin shamata_lichess
           cargo test --release --features scalar-nnue --lib
+
+      - name: Build release binary (x86-64-v3 AVX2) & verify SHAMATA_JSON
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v3"
+        shell: pwsh
+        run: |
+          cargo build --release --bin shamata
+          $exe = "target\release\shamata.exe"
+          $out = "uci`nsetoption name BroadcastJson value true`nisready`nposition startpos`ngo depth 4`nquit" | & $exe
+          $jsonLine = $out | Where-Object { $_ -like "info string SHAMATA_JSON *" } | Select-Object -Last 1
+          $bestMove = $out | Where-Object { $_ -like "bestmove *" } | Select-Object -Last 1
+          if (-not $jsonLine -or -not $bestMove) { throw "SHAMATA_JSON smoke check failed" }
+          $p = $jsonLine.Substring("info string SHAMATA_JSON ".Length) | ConvertFrom-Json
+          if ($null -eq $p.headline -or $p.candidates.Count -lt 1 -or $null -eq $p.candidates[0].pv) {
+            throw "SHAMATA_JSON v2 fields missing"
+          }
+          Write-Host "AVX2 + SHAMATA_JSON 2.0 verified ($bestMove)"
 
       - name: Build release binary (x86-64 portable)
         env:

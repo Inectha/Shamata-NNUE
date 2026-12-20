@@ -105,3 +105,32 @@
   - `R3c` standalone `fastchess` match (`100` partijen `@ 2+0.02`, zonder `-EvalFile`) vs `shamata-0.20.0.exe`: **`+52.5 (+/-53.7) Elo`** (`+47 =21 -32`, `57.50%`, `LOS 97.51%`, `Ptnml [3,6,23,9,9]`).
   - `R3d` UCI sanity-check: ongeldige `EvalFile` valt veilig terug met foutmelding, `UCI_ShowWDL` en `SHAMATA_JSON` 2.0 (`"eval_net":"shamata-gen9-p26"`, `tb_hit`, `move_budget_ms`, `ponder_hit`) geverifieerd.
 - **Doorgeschoven naar `0.2.0`:** `gen11` (`15M–25M` homogene RL-/SF-rescore dataset) en `SHNN` v2 runtime (`HalfKAv2-hm`, `HL=768`, `8` output-buckets, Finny-tables).
+
+## `0.2.0` — De Schaalsprong & Architectuur-Doorbraak (`gen11` → `SHNN` v2 → Search Wave 3)
+
+### M1.1 — Pre-Batch `[L05]` Audit & Opslag buiten OneDrive
+- Opslag ingericht in `C:\ShamataData\gen11\` en `C:\ShamataData\nets\` (buiten OneDrive, `127.73 GB` vrij, `12` logical threads, `NVIDIA GeForce GTX 1660 SUPER` met PyTorch `2.14.1+cu126`).
+- 200-game dryrun (`datagen.exe --nodes 10000 --hash 2 --threads 11 --random-plies 2`): **`13,150` posities in `14.02s` (`938 pos/s`, `65.8 pos/game`, `W/D/L 67/81/52`)**.
+- `gen11_s1.bin` (`76,000` games, `~5M` posities, `--threads 10 --seed 539361553`) gestart op de achtergrond.
+
+### M2 — `SHNN` v2 Runtime (`HalfKAv2-hm`, `HL=768`, `8` Output-Buckets, Lazy Finny-Tables) & GPU-Trainer v2
+- `src/nnue/simd.rs`: compile-time generieke `const N: usize` AVX2/scalar kernels (`forward_n`, `add_feature_inplace_n`, `sub_feature_inplace_n`, `update_add1_sub1_n`, `update_add1_sub2_n`, `update_add2_sub2_n`), bit-identieke `(x * w) * x` `SCReLU` voor zowel `HL=512` als `HL=768` (`96 * 16_516_350 = 1_585_569_600 < i32::MAX`).
+- `src/nnue/v2.rs`: `NnueWeightsV2` (`#[repr(C, align(64))]`, heap-gealloceerd), `KING_BUCKET_TABLE` (12 gespiegelde king-buckets), `8` materiaal output-buckets, **perspectief-gescheiden lazy Finny-tables** (`[FinnyEntry; 24]` per perspectief in `SearchMemory`, nooit in `Board`), en deterministische `build_bootstrap_v2_bytes()`.
+- `src/nnue/network.rs` & `src/nnue/mod.rs`: dual-format `SHNN` v1/v2 loader (`14,181,968 B` + `[-127, 127]` validatie) en `enum NnueState { V1(Box<AccumulatorStack>), V2(Box<AccumulatorStackV2>) }` zonder `search.rs`-monomorfisatie.
+- `tools/train_gpu.py`: `--arch {v1,v2}` met **dubbele gefuseerde factorizer** (virtuele `Chess768` input-factorizer + gedeelde output-laag factorizer `out_w_base + out_w_delta[b]`, geclampt op de gefuseerde som per `[L04]`) + pre-epoch-1 bucket-distributie audit (`b0: 3.6% .. b6: 15.5%`, `b7: 7.9%`).
+- Verificatie: `10/10` NNUE unit tests groen (`finny == full`, `avx2_v2 == scalar_v2`), `cargo clippy --all-targets -- -D warnings` (`0` warnings), release `shamata.exe` gebouwd. `V1` (`<embedded>` `gen9_p26`) behoudt exact **`2,910,193` nodes**; `V2` (`dryrun_v2.nnue`) draait `2.010M NPS` idle (`91.4%` van `V1` `2.198M NPS`, **M2 speed-gate PASS**).
+
+### M1, M3 & M4 — `20.28M` Pure RL (`gen11_c768`), `SHNN` v2 Evaluatie & Search Wave 3
+- **M1 (`20,276,948` pure RL-posities in `C:\ShamataData\gen11\`):** 4 shards (`s1` `gen9_p26`, `s2` `gen11_s1_w000`, `s3`/`s4` `gen11_10m_c768`) op `10k` nodes (`~900–986 pos/s`). Hyperparameter-doorbraak (`[L12]`): `bs=16384, lr=0.001, wdl_lambda=0.00, Power-2.6`. `gen11_c768.nnue` (`789,570 B`, `val_loss=0.001550`) won **`+68.6 ± 39.3 Elo` (`LOS 99.98%`, `-16.9%` nodes)** vs `gen9_p26`.
+- **M3 (`gen12_v2.nnue`, `14.18 MB`):** Met zware regularisatie (`lr=0.0005, wd=0.005, bucket-wd=0.15`) daalde `val_loss` naar `0.001638` maar overfitte de `18×` grotere `7.08M`-laag op `20M` (`-115.2 Elo` vs `gen11_c768`, `-6.8%` NPS). Runtime blijft klaarstaan voor `50M+` (`0.3.0`, `[L13]`).
+- **M4 (`6,800` SPRT-partijen op `gen11_c768`):** `4a tt_pv` (`-3.3`), `4b cont_corr_hist` (`-5.7`), `4c deeper/shallower LMR` (`-4.3`), `4d rule50` (`-3.5`) allen eerlijk gerevert; `4e Node-TM` (`best_node_permille`) was al aanwezig.
+
+### M5 — `0.2.0` Release & Validatie
+- `nets/gen11_c768.nnue` (`"gen11-c768-20m"`) gepromoveerd naar `<embedded>` (`src/nnue/network.rs`) en `lichess.toml`; versie gebumpt naar `0.2.0` (`Cargo.toml`); `release/shamata-0.2.0.exe` & `release/shamata_lichess-0.2.0.exe` opgeleverd.
+- Audit: `tools/dev.ps1 -Action audit` + `cargo test --features lichess` **`69/69` groen, `0` warnings**.
+- Standalone GA-validaties (zonder `-EvalFile`):
+  - vs `0.1.0` GA (`400g @ 2+0.02`): **`+95.3 ± 29.1 Elo` (`63.38%`, `LOS 100.00%`)**
+  - vs `shamata-0.20.0.exe` (`200g @ 2+0.02`): **`+100.0 ± 45.1 Elo` (`64.00%`, `LOS 100.00%`)**
+  - Lazy SMP `4T vs 1T` (`40g @ 3+0.03`, `Hash=64`): **`+214.9 ± 87.2 Elo` (`77.50%`, `LOS 100.00%`)**
+  - Schone `bench 9 1`: **`2,418,143` nodes (`-16.9%`), `1,151 ms`, `2.101M NPS`**
+  - `HumanGM` (`MultiPV=3`) vs `Objective` (`200g @ 5+0.05`): `-79.5 ± 42.2 Elo` (geregistreerd als `0.2.1`/`0.3.0` follow-up per `[L14]`).

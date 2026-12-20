@@ -7,6 +7,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::v2::{
+    NnueWeightsV2, V2_ARCH_ID, V2_EXPECTED_FILE_SIZE, V2_FORMAT_VERSION, V2_HL, V2_INPUT_FEATURES,
+    V2_OUTPUT_BUCKETS,
+};
 use super::{
     simd, Accumulator, ARCH_ID, EVAL_SCALE, EXPECTED_FILE_SIZE, FORMAT_VERSION, HEADER_SIZE, HL,
     INPUT_FEATURES, MAGIC, OUTPUT_BUCKETS, OUT_WEIGHT_MAX, QA, QB,
@@ -17,7 +21,7 @@ use crate::types::Color;
 struct AlignedEmbedded<const N: usize>([u8; N]);
 
 static EMBEDDED_NETWORK: AlignedEmbedded<EXPECTED_FILE_SIZE> =
-    AlignedEmbedded(*include_bytes!("../../nets/gen9_p26.nnue"));
+    AlignedEmbedded(*include_bytes!("../../nets/gen11_c768.nnue"));
 
 /// Pure-POD 64-byte aligned weight tables allocated directly on the heap
 /// to prevent stack overflow (~790 KB) on Windows debug/test threads.
@@ -45,9 +49,14 @@ impl NnueWeights {
     }
 }
 
+pub enum NnueWeightsKind {
+    V1(Box<NnueWeights>),
+    V2(Box<NnueWeightsV2>),
+}
+
 pub struct NnueNetwork {
     pub name: String,
-    pub weights: Box<NnueWeights>,
+    pub weights: NnueWeightsKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,7 +147,7 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
 }
 
 impl NnueNetwork {
-    /// Returns the raw embedded default network bytes (`nets/gen9_p26.nnue`, `64`-byte aligned).
+    /// Returns the raw embedded default network bytes (`nets/gen11_c768.nnue`, `64`-byte aligned).
     #[inline]
     pub fn embedded_bytes() -> &'static [u8] {
         &EMBEDDED_NETWORK.0
@@ -147,7 +156,7 @@ impl NnueNetwork {
     /// Parses and validates the compile-time embedded default network.
     pub fn embedded() -> Arc<Self> {
         Self::from_bytes(Self::embedded_bytes())
-            .expect("embedded nets/gen9_p26.nnue must conform to SHNN v1 spec")
+            .expect("embedded nets/gen11_c768.nnue must conform to SHNN v1 spec")
     }
 
     /// Loads and validates an external `.nnue` file from disk.
@@ -172,6 +181,9 @@ impl NnueNetwork {
         }
 
         let version = read_u32_le(bytes, 4);
+        if version == V2_FORMAT_VERSION {
+            return Self::from_bytes_v2(bytes);
+        }
         if version != FORMAT_VERSION {
             return Err(NnueError::UnsupportedVersion(version));
         }
@@ -264,34 +276,184 @@ impl NnueNetwork {
         cursor += 2;
         debug_assert_eq!(cursor, EXPECTED_FILE_SIZE);
 
-        Ok(Arc::new(Self { name, weights }))
+        Ok(Arc::new(Self {
+            name,
+            weights: NnueWeightsKind::V1(weights),
+        }))
+    }
+
+    /// Parses and validates a `"SHNN"` v2 binary buffer (`HalfKAv2-hm`, `14,181,968` bytes).
+    pub fn from_bytes_v2(bytes: &[u8]) -> Result<Arc<Self>, NnueError> {
+        if bytes.len() < HEADER_SIZE {
+            return Err(NnueError::FileTooSmall {
+                actual: bytes.len(),
+                min: HEADER_SIZE,
+            });
+        }
+
+        let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if magic != MAGIC {
+            return Err(NnueError::InvalidMagic(magic));
+        }
+
+        let version = read_u32_le(bytes, 4);
+        if version != V2_FORMAT_VERSION {
+            return Err(NnueError::UnsupportedVersion(version));
+        }
+
+        let arch_id = read_u32_le(bytes, 8);
+        if arch_id != V2_ARCH_ID {
+            return Err(NnueError::UnsupportedArch(arch_id));
+        }
+
+        let input_features = read_u32_le(bytes, 12);
+        let hl_size = read_u32_le(bytes, 16);
+        let output_buckets = read_u32_le(bytes, 20);
+        if input_features != V2_INPUT_FEATURES as u32
+            || hl_size != V2_HL as u32
+            || output_buckets != V2_OUTPUT_BUCKETS as u32
+        {
+            return Err(NnueError::DimensionMismatch {
+                input_features,
+                hl_size,
+                output_buckets,
+            });
+        }
+
+        let qa = read_u16_le(bytes, 24);
+        let qb = read_u16_le(bytes, 26);
+        let eval_scale = read_u32_le(bytes, 28);
+        if qa != QA as u16 || qb != QB as u16 || eval_scale != EVAL_SCALE as u32 {
+            return Err(NnueError::QuantizationMismatch { qa, qb, eval_scale });
+        }
+
+        if bytes.len() != V2_EXPECTED_FILE_SIZE {
+            return Err(NnueError::SizeMismatch {
+                actual: bytes.len(),
+                expected: V2_EXPECTED_FILE_SIZE,
+            });
+        }
+
+        let raw_name = &bytes[32..64];
+        let end = raw_name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(raw_name.len());
+        let parsed_name = String::from_utf8_lossy(&raw_name[..end]).trim().to_string();
+        let name = if parsed_name.is_empty() {
+            "unnamed-shnn-v2".to_string()
+        } else {
+            parsed_name
+        };
+
+        let mut weights_v2 = NnueWeightsV2::new_zeroed_box();
+        let mut cursor = HEADER_SIZE;
+
+        for row in weights_v2.feature_weights.iter_mut() {
+            for val in row.iter_mut() {
+                *val = read_i16_le(bytes, cursor);
+                cursor += 2;
+            }
+        }
+
+        for val in weights_v2.feature_biases.iter_mut() {
+            *val = read_i16_le(bytes, cursor);
+            cursor += 2;
+        }
+
+        for b in 0..V2_OUTPUT_BUCKETS {
+            for (idx, val) in weights_v2.output_stm[b].iter_mut().enumerate() {
+                let w = read_i16_le(bytes, cursor);
+                cursor += 2;
+                if !(-OUT_WEIGHT_MAX..=OUT_WEIGHT_MAX).contains(&w) {
+                    return Err(NnueError::OutputWeightOutOfRange {
+                        index: b * (2 * V2_HL) + idx,
+                        value: w,
+                    });
+                }
+                *val = w;
+            }
+            for (idx, val) in weights_v2.output_ntm[b].iter_mut().enumerate() {
+                let w = read_i16_le(bytes, cursor);
+                cursor += 2;
+                if !(-OUT_WEIGHT_MAX..=OUT_WEIGHT_MAX).contains(&w) {
+                    return Err(NnueError::OutputWeightOutOfRange {
+                        index: b * (2 * V2_HL) + V2_HL + idx,
+                        value: w,
+                    });
+                }
+                *val = w;
+            }
+        }
+
+        for val in weights_v2.output_biases.iter_mut() {
+            *val = read_i16_le(bytes, cursor);
+            cursor += 2;
+        }
+        debug_assert_eq!(cursor, V2_EXPECTED_FILE_SIZE);
+
+        Ok(Arc::new(Self {
+            name,
+            weights: NnueWeightsKind::V2(weights_v2),
+        }))
+    }
+
+    #[inline(always)]
+    pub fn as_v1(&self) -> &NnueWeights {
+        match &self.weights {
+            NnueWeightsKind::V1(w) => w,
+            NnueWeightsKind::V2(_) => panic!("NnueNetwork::as_v1 called on SHNN v2 network"),
+        }
+    }
+
+    #[inline(always)]
+    pub fn try_as_v1(&self) -> Option<&NnueWeights> {
+        match &self.weights {
+            NnueWeightsKind::V1(w) => Some(w),
+            NnueWeightsKind::V2(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_v2(&self) -> Option<&NnueWeightsV2> {
+        match &self.weights {
+            NnueWeightsKind::V2(w) => Some(w),
+            NnueWeightsKind::V1(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn is_v2(&self) -> bool {
+        matches!(self.weights, NnueWeightsKind::V2(_))
     }
 
     /// Evaluates a materialized dual-perspective `Accumulator` using the fastest SIMD backend.
     #[inline]
     pub fn evaluate_accumulator(&self, acc: &Accumulator, stm: Color) -> i32 {
+        let w = self.as_v1();
         let stm_idx = stm.index();
         let ntm_idx = stm_idx ^ 1;
         simd::forward(
             &acc.vals[stm_idx],
             &acc.vals[ntm_idx],
-            &self.weights.output_stm,
-            &self.weights.output_ntm,
-            self.weights.output_bias,
+            &w.output_stm,
+            &w.output_ntm,
+            w.output_bias,
         )
     }
 
     /// Evaluates a materialized `Accumulator` using the scalar reference backend.
     #[inline]
     pub fn evaluate_accumulator_scalar(&self, acc: &Accumulator, stm: Color) -> i32 {
+        let w = self.as_v1();
         let stm_idx = stm.index();
         let ntm_idx = stm_idx ^ 1;
         simd::forward_scalar(
             &acc.vals[stm_idx],
             &acc.vals[ntm_idx],
-            &self.weights.output_stm,
-            &self.weights.output_ntm,
-            self.weights.output_bias,
+            &w.output_stm,
+            &w.output_ntm,
+            w.output_bias,
         )
     }
 }

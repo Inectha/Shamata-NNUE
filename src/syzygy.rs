@@ -63,6 +63,22 @@ impl SyzygyTablebase {
         Some(score)
     }
 
+    /// Converts a side-to-move `dtz_val` (plies to zeroing; >0 winning, <0 losing, 0 draw)
+    /// and current `halfmove` clock into a root score, clamping cursed wins / blessed losses
+    /// (`halfmove + |dtz_val| > 100`) to `0` under the 50-move rule.
+    #[inline]
+    pub fn dtz_to_root_score(dtz_val: i32, halfmove: u16) -> i32 {
+        if halfmove as i32 + dtz_val.abs() > 100 {
+            0
+        } else if dtz_val > 0 {
+            TB_WIN - dtz_val
+        } else if dtz_val < 0 {
+            -TB_WIN - dtz_val
+        } else {
+            0
+        }
+    }
+
     /// Probes Syzygy DTZ tables at the root to pick the exact tablebase-optimal move immediately.
     pub fn probe_root_move(&self, board: &mut Board) -> Option<(Move, i32)> {
         if self.max_pieces == 0
@@ -77,13 +93,7 @@ impl SyzygyTablebase {
         let mv = board.parse_uci_move(&uci)?;
         // `best_move` returns DTZ from the opponent's perspective after the move, so negate for side-to-move
         let dtz_val = -dtz.ignore_rounding().0;
-        let score = if dtz_val > 0 {
-            TB_WIN - dtz_val
-        } else if dtz_val < 0 {
-            -TB_WIN - dtz_val
-        } else {
-            0
-        };
+        let score = Self::dtz_to_root_score(dtz_val, board.halfmove);
         Some((mv, score))
     }
 }
@@ -91,6 +101,24 @@ impl SyzygyTablebase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dtz_to_root_score_respects_50_move_rule_and_cursed_wins() {
+        // Normal win / loss within 50-move window
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(12, 0), TB_WIN - 12);
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(-12, 0), -TB_WIN + 12);
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(0, 50), 0);
+
+        // Exact boundary: halfmove + |dtz| == 100 is still reachable on the zeroing move
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(20, 80), TB_WIN - 20);
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(-20, 80), -TB_WIN + 20);
+
+        // Cursed win (dtz > 100 or halfmove + |dtz| > 100) and blessed loss clamp to 0
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(101, 0), 0);
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(-101, 0), 0);
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(21, 80), 0);
+        assert_eq!(SyzygyTablebase::dtz_to_root_score(-21, 80), 0);
+    }
 
     #[test]
     fn syzygy_probes_4_piece_endgame() {

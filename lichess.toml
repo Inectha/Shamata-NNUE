@@ -19,7 +19,7 @@ cloud_tablebase_url = "https://tablebase.lichess.ovh/standard"
 # Engine, NNUE & HumanGM Settings
 # ------------------------------------------------------------------------------
 # Set to "<embedded>" to use the compile-time embedded network, or a path to a .nnue file
-eval_file = "nets/gen9_p26.nnue"
+eval_file = "nets/gen11_c768.nnue"
 threads = 10
 hash_mb = 1024
 move_overhead_ms = 120

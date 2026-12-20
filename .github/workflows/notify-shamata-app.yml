@@ -11,6 +11,13 @@ on:
         required: false
         default: 'main'
 
+concurrency:
+  group: notify-shamata-app
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   dispatch-app-sync:
     runs-on: ubuntu-latest
@@ -24,17 +31,17 @@ jobs:
             echo "target=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Trigger Inectha/Shamata sync-engine workflow
+      - name: Trigger Inectha/Shamata-GUI sync-engine workflow
         env:
           GH_TOKEN: ${{ secrets.SHAMATA_APP_DISPATCH_TOKEN }}
           TARGET_REF: ${{ steps.ref.outputs.target }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::Secret SHAMATA_APP_DISPATCH_TOKEN is not set. Add a GitHub PAT with 'repo' scope in Settings -> Secrets and variables -> Actions so tag pushes can dispatch Inectha/Shamata."
+            echo "::error::Secret SHAMATA_APP_DISPATCH_TOKEN is not set. Add a GitHub PAT with 'repo' scope in Settings -> Secrets and variables -> Actions so tag pushes can dispatch Inectha/Shamata-GUI."
             exit 1
           fi
 
-          gh api repos/Inectha/Shamata/dispatches \
+          gh api repos/Inectha/Shamata-GUI/dispatches \
             -f event_type=engine-updated \
             -F "client_payload[ref]=$TARGET_REF"
-          echo "Dispatched engine-updated for ref '$TARGET_REF' to Inectha/Shamata."
+          echo "Dispatched engine-updated for ref '$TARGET_REF' to Inectha/Shamata-GUI."

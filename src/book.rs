@@ -170,7 +170,9 @@ pub fn probe_entries_from_reader<R: Read + Seek>(
         }
         let raw_mv = u16::from_be_bytes([buf[8], buf[9]]);
         let weight = u16::from_be_bytes([buf[10], buf[11]]);
-        results.push((decode_polyglot_move(board, raw_mv), weight));
+        if weight > 0 {
+            results.push((decode_polyglot_move(board, raw_mv), weight));
+        }
         idx += 1;
     }
 
@@ -186,8 +188,11 @@ pub fn probe_book_move(path: &Path, board: &mut Board, best_only: bool) -> Optio
 
     let mut legal_entries: Vec<(Move, u32)> = Vec::new();
     for (uci, weight) in raw_entries {
+        if weight == 0 {
+            continue;
+        }
         if let Some(mv) = board.parse_uci_move(&uci) {
-            legal_entries.push((mv, (weight as u32).max(1)));
+            legal_entries.push((mv, weight as u32));
         }
     }
     if legal_entries.is_empty() {
@@ -298,5 +303,54 @@ mod tests {
             let mv = probe_book_move(path, &mut board, true);
             assert!(mv.is_some());
         }
+    }
+
+    #[test]
+    fn polyglot_filters_zero_weight_and_handles_empty_or_corrupt_books() {
+        use std::io::Cursor;
+
+        crate::attacks::init_attacks();
+        let mut board = Board::startpos();
+        let start_key = polyglot_hash(&board);
+
+        // 1. Empty stream -> no entries
+        let mut empty = Cursor::new(Vec::<u8>::new());
+        assert!(probe_entries_from_reader(&mut empty, 0, &board).is_empty());
+
+        // 2. Truncated / sub-16-byte stream -> no entries, no panic
+        let mut short = Cursor::new(vec![0xABu8; 11]);
+        assert!(probe_entries_from_reader(&mut short, 11, &board).is_empty());
+
+        // 3. Corrupt stream where claimed byte_len exceeds actual buffer -> graceful empty/partial
+        let mut truncated = Cursor::new(vec![0u8; 10]);
+        assert!(probe_entries_from_reader(&mut truncated, 64, &board).is_empty());
+
+        // 4. Temp .bin file with only weight=0 entry -> probe_book_move returns None; empty/corrupt files return None
+        let dir = std::env::temp_dir().join(format!("shamata_book_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let zero_path = dir.join("zero_weight.bin");
+        let raw_mv = 4u16 | (3u16 << 3) | (4u16 << 6) | (1u16 << 9); // e2e4
+        let mut rec = [0u8; 16];
+        rec[0..8].copy_from_slice(&start_key.to_be_bytes());
+        rec[8..10].copy_from_slice(&raw_mv.to_be_bytes());
+        rec[10..12].copy_from_slice(&0u16.to_be_bytes()); // weight = 0
+        std::fs::write(&zero_path, rec).unwrap();
+
+        assert!(probe_entries(&zero_path, &board).is_empty());
+        assert!(probe_book_move(&zero_path, &mut board, false).is_none());
+
+        let empty_path = dir.join("empty.bin");
+        std::fs::write(&empty_path, []).unwrap();
+        assert!(probe_book_move(&empty_path, &mut board, false).is_none());
+
+        let corrupt_path = dir.join("corrupt.bin");
+        std::fs::write(&corrupt_path, [0xFFu8; 9]).unwrap();
+        assert!(probe_book_move(&corrupt_path, &mut board, false).is_none());
+
+        let _ = std::fs::remove_file(&zero_path);
+        let _ = std::fs::remove_file(&empty_path);
+        let _ = std::fs::remove_file(&corrupt_path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

@@ -23,7 +23,7 @@ use crate::movegen::{
     generate_legal_moves, generate_pseudo_legal, generate_tactical, is_pseudo_legal, MoveList,
     MAX_MOVES,
 };
-use crate::nnue::{active_network, AccumulatorStack, DirtyPiece, NnueNetwork};
+use crate::nnue::{active_network, NnueNetwork, NnueState};
 use crate::see::see_ge;
 use crate::syzygy::SyzygyTablebase;
 use crate::tt::{
@@ -340,7 +340,7 @@ pub struct SearchMemory {
     /// 1-ply & 2-ply Continuation History: [prev_color*6 + prev_piece][prev_to][curr_piece][curr_to]
     pub cont_hist: Box<[[[[i16; 64]; 6]; 64]; 12]>,
     pub corr_hist: Box<CorrHist>,
-    pub nnue_stack: AccumulatorStack,
+    pub nnue_stack: NnueState,
 }
 
 impl SearchMemory {
@@ -351,7 +351,7 @@ impl SearchMemory {
             cap_hist: [[[0i16; 6]; 64]; 12],
             cont_hist: Box::new([[[[0i16; 64]; 6]; 64]; 12]),
             corr_hist: Box::new(CorrHist::new()),
-            nnue_stack: AccumulatorStack::new(),
+            nnue_stack: NnueState::new(),
         }
     }
 
@@ -1069,7 +1069,7 @@ impl<'a> Searcher<'a> {
     #[inline(always)]
     fn evaluate_nnue(&mut self, board: &Board, ply: usize) -> i32 {
         let net = &self.nnue_net;
-        let score = self.mem.as_mut().nnue_stack.evaluate(ply, board.side, net);
+        let score = self.mem.as_mut().nnue_stack.evaluate(ply, board, net);
         #[cfg(debug_assertions)]
         if self.local_nodes.is_multiple_of(64) {
             debug_assert_eq!(
@@ -1773,8 +1773,10 @@ impl<'a> Searcher<'a> {
                     let Some(undo) = board.make_move(mv) else {
                         continue;
                     };
-                    let dirty = DirtyPiece::from_made_move(board, mv, &undo);
-                    self.mem.as_mut().nnue_stack.record_move(ply + 1, dirty);
+                    self.mem
+                        .as_mut()
+                        .nnue_stack
+                        .record_move(ply + 1, board, mv, &undo);
                     self.move_stack[ply] = mv;
                     self.piece_stack[ply] = (side_idx_now * 6 + moved_p.index()) as u8;
                     let mut pc_score = -self.qsearch(board, -pc_beta, -pc_beta + 1, ply + 1, 0);
@@ -2015,8 +2017,10 @@ impl<'a> Searcher<'a> {
             let Some(undo) = board.make_move(mv) else {
                 continue;
             };
-            let dirty = DirtyPiece::from_made_move(board, mv, &undo);
-            self.mem.as_mut().nnue_stack.record_move(ply + 1, dirty);
+            self.mem
+                .as_mut()
+                .nnue_stack
+                .record_move(ply + 1, board, mv, &undo);
             let gives_check = board.in_check(board.side);
             legal_moves += 1;
             self.move_stack[ply] = mv;
@@ -2350,8 +2354,10 @@ impl<'a> Searcher<'a> {
             let Some(undo) = board.make_move(mv) else {
                 continue;
             };
-            let dirty = DirtyPiece::from_made_move(board, mv, &undo);
-            self.mem.as_mut().nnue_stack.record_move(ply + 1, dirty);
+            self.mem
+                .as_mut()
+                .nnue_stack
+                .record_move(ply + 1, board, mv, &undo);
             legal_moves += 1;
             let score = -self.qsearch(board, -beta, -alpha, ply + 1, qply.saturating_add(1));
             board.unmake_move(mv, undo);

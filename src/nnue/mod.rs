@@ -9,16 +9,101 @@
 pub mod accumulator;
 pub mod network;
 pub mod simd;
+pub mod v2;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use crate::types::{Color, Piece};
+use crate::board::{Board, UndoInfo};
+use crate::types::{Color, Move, Piece};
 
 pub use accumulator::{
-    evaluate_board_full, Accumulator, AccumulatorStack, DirtyPiece, ACC_STACK_SIZE,
+    evaluate_board_full as evaluate_board_full_v1, Accumulator, AccumulatorStack, DirtyPiece,
+    ACC_STACK_SIZE,
 };
 pub use network::{build_bootstrap_bytes, NnueError, NnueNetwork, NnueWeights};
+pub use v2::{
+    build_bootstrap_v2_bytes, evaluate_board_full_v2, king_bucket_and_mirror, output_bucket,
+    v2_feature_index, AccumulatorStackV2, NnueWeightsV2, V2_ARCH_ID, V2_EXPECTED_FILE_SIZE,
+    V2_FORMAT_VERSION, V2_HL, V2_INPUT_FEATURES, V2_KING_BUCKETS, V2_OUTPUT_BUCKETS,
+};
+
+/// Dual-format full from-scratch evaluation (dispatches V1 or V2 cleanly).
+pub fn evaluate_board_full(board: &Board, net: &NnueNetwork) -> i32 {
+    if let Some(w2) = net.as_v2() {
+        evaluate_board_full_v2(board, w2)
+    } else {
+        evaluate_board_full_v1(board, net)
+    }
+}
+
+/// Per-searcher lazy NNUE state isolating `SHNN` v1 (`HL=512`) and `SHNN` v2 (`HL=768` + Finny)
+/// without monomorphizing `search.rs` or polluting `V1` cache layout.
+pub enum NnueState {
+    V1(Box<AccumulatorStack>),
+    V2(Box<AccumulatorStackV2>),
+}
+
+impl Default for NnueState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NnueState {
+    pub fn new() -> Self {
+        Self::V1(Box::default())
+    }
+
+    #[inline]
+    pub fn reset_root(&mut self, board: &Board, net: &NnueNetwork) {
+        if let Some(w2) = net.as_v2() {
+            if !matches!(self, Self::V2(_)) {
+                *self = Self::V2(Box::default());
+            }
+            if let Self::V2(stack) = self {
+                stack.reset_root(board, w2);
+            }
+        } else {
+            if !matches!(self, Self::V1(_)) {
+                *self = Self::V1(Box::default());
+            }
+            if let Self::V1(stack) = self {
+                stack.reset_root(board, net);
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn record_move(&mut self, next_ply: usize, board_after: &Board, mv: Move, undo: &UndoInfo) {
+        match self {
+            Self::V1(stack) => {
+                let dirty = DirtyPiece::from_made_move(board_after, mv, undo);
+                stack.record_move(next_ply, dirty);
+            }
+            Self::V2(stack) => stack.record_move(next_ply, board_after, mv, undo),
+        }
+    }
+
+    #[inline(always)]
+    pub fn record_null_move(&mut self, next_ply: usize) {
+        match self {
+            Self::V1(stack) => stack.record_null_move(next_ply),
+            Self::V2(stack) => stack.record_null_move(next_ply),
+        }
+    }
+
+    #[inline(always)]
+    pub fn evaluate(&mut self, ply: usize, board: &Board, net: &NnueNetwork) -> i32 {
+        match self {
+            Self::V1(stack) => stack.evaluate(ply, board.side, net),
+            Self::V2(stack) => {
+                let w2 = net.as_v2().expect("NnueState::V2 requires SHNN v2 network");
+                stack.evaluate(ply, board, w2)
+            }
+        }
+    }
+}
 
 pub const MAGIC: [u8; 4] = *b"SHNN";
 pub const FORMAT_VERSION: u32 = 1;
@@ -108,8 +193,8 @@ mod tests {
         let parsed = NnueNetwork::from_bytes(&expected)
             .expect("generated bootstrap bytes must validate as SHNN v1");
         assert_eq!(parsed.name, "shamata-bootstrap-v1");
-        assert_eq!(parsed.weights.feature_weights.as_ptr() as usize % 64, 0);
-        assert_eq!(parsed.weights.feature_biases.as_ptr() as usize % 64, 0);
+        assert_eq!(parsed.as_v1().feature_weights.as_ptr() as usize % 64, 0);
+        assert_eq!(parsed.as_v1().feature_biases.as_ptr() as usize % 64, 0);
     }
 
     #[test]
@@ -119,9 +204,9 @@ mod tests {
         assert_eq!(NnueNetwork::embedded_bytes().as_ptr() as usize % 64, 0);
 
         let net = NnueNetwork::embedded();
-        assert_eq!(net.name, "shamata-gen9-p26");
-        assert_eq!(net.weights.feature_weights.as_ptr() as usize % 64, 0);
-        assert_eq!(net.weights.feature_biases.as_ptr() as usize % 64, 0);
+        assert_eq!(net.name, "gen11-c768-20m");
+        assert_eq!(net.as_v1().feature_weights.as_ptr() as usize % 64, 0);
+        assert_eq!(net.as_v1().feature_biases.as_ptr() as usize % 64, 0);
 
         let acc = Accumulator { vals: [[0; HL]; 2] };
         assert_eq!((&acc as *const Accumulator as usize) % 64, 0);
@@ -425,6 +510,218 @@ mod tests {
                         inc_eval,
                         full_eval,
                         "Random game {game_idx} ply {} mismatch on FEN {}",
+                        ply + 1,
+                        board.to_fen()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shnn_v2_loader_validates_format_alignment_and_output_bounds() {
+        crate::attacks::init_attacks();
+        let bytes = build_bootstrap_v2_bytes();
+        assert_eq!(bytes.len(), V2_EXPECTED_FILE_SIZE);
+
+        let net = NnueNetwork::from_bytes(&bytes).expect("SHNN v2 bootstrap bytes must validate");
+        assert!(net.is_v2());
+        assert!(net.try_as_v1().is_none());
+        assert_eq!(net.name, "shamata-bootstrap-v2");
+        let w2 = net.as_v2().expect("v2 weights must be present");
+        assert_eq!(w2.feature_weights.as_ptr() as usize % 64, 0);
+        assert_eq!(w2.feature_biases.as_ptr() as usize % 64, 0);
+
+        // Out-of-range output weight in bucket 7 must fail cleanly
+        let out_off = HEADER_SIZE + (V2_INPUT_FEATURES * V2_HL + V2_HL) * 2;
+        let last_w_off = out_off + (V2_OUTPUT_BUCKETS * 2 * V2_HL - 1) * 2;
+        let mut bad = bytes.clone();
+        bad[last_w_off..last_w_off + 2].copy_from_slice(&128i16.to_le_bytes());
+        assert_eq!(
+            NnueNetwork::from_bytes(&bad).err(),
+            Some(NnueError::OutputWeightOutOfRange {
+                index: V2_OUTPUT_BUCKETS * 2 * V2_HL - 1,
+                value: 128
+            })
+        );
+
+        // Truncated file fails cleanly
+        assert_eq!(
+            NnueNetwork::from_bytes(&bytes[..V2_EXPECTED_FILE_SIZE - 2]).err(),
+            Some(NnueError::SizeMismatch {
+                actual: V2_EXPECTED_FILE_SIZE - 2,
+                expected: V2_EXPECTED_FILE_SIZE,
+            })
+        );
+
+        // Direct `from_bytes_v2` calls must guard truncated buffers, bad magic, and wrong version
+        assert_eq!(
+            NnueNetwork::from_bytes_v2(&[]).err(),
+            Some(NnueError::FileTooSmall {
+                actual: 0,
+                min: HEADER_SIZE,
+            })
+        );
+        let mut bad_magic = bytes[..HEADER_SIZE].to_vec();
+        bad_magic[0..4].copy_from_slice(b"NOPE");
+        assert_eq!(
+            NnueNetwork::from_bytes_v2(&bad_magic).err(),
+            Some(NnueError::InvalidMagic(*b"NOPE"))
+        );
+        let mut bad_ver = bytes[..HEADER_SIZE].to_vec();
+        bad_ver[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            NnueNetwork::from_bytes_v2(&bad_ver).err(),
+            Some(NnueError::UnsupportedVersion(1))
+        );
+
+        // King-bucket mirroring sanity: e1/d1, h1/a1 map identically with opposite mirror flag
+        assert_eq!(
+            king_bucket_and_mirror(Color::White, 4), // e1
+            (3, true)
+        );
+        assert_eq!(
+            king_bucket_and_mirror(Color::White, 3), // d1
+            (3, false)
+        );
+        assert_eq!(output_bucket(2), 0);
+        assert_eq!(output_bucket(32), 7);
+    }
+
+    #[test]
+    fn shnn_v2_avx2_matches_scalar_on_extreme_and_random_inputs() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            if !std::arch::is_x86_feature_detected!("avx2") {
+                return;
+            }
+            type Case = ([i16; V2_HL], [i16; V2_HL], [i16; V2_HL], [i16; V2_HL], i16);
+            let cases: &[Case] = &[
+                ([0; V2_HL], [0; V2_HL], [127; V2_HL], [-127; V2_HL], 0),
+                (
+                    [255; V2_HL],
+                    [255; V2_HL],
+                    [127; V2_HL],
+                    [127; V2_HL],
+                    i16::MAX,
+                ),
+                (
+                    [255; V2_HL],
+                    [255; V2_HL],
+                    [-127; V2_HL],
+                    [-127; V2_HL],
+                    i16::MIN,
+                ),
+                (
+                    [i16::MAX; V2_HL],
+                    [i16::MIN; V2_HL],
+                    [127; V2_HL],
+                    [-127; V2_HL],
+                    612,
+                ),
+            ];
+            for (stm, ntm, ws, wn, bias) in cases {
+                let expected = simd::forward_scalar_n::<V2_HL>(stm, ntm, ws, wn, *bias);
+                let actual = unsafe { simd::forward_avx2_n::<V2_HL>(stm, ntm, ws, wn, *bias) };
+                assert_eq!(actual, expected, "SHNN v2 AVX2 != Scalar on extreme case");
+            }
+
+            let mut rng = SplitMix64(0xB007_CAFE_2026_0002);
+            let mut stm = [0i16; V2_HL];
+            let mut ntm = [0i16; V2_HL];
+            let mut ws = [0i16; V2_HL];
+            let mut wn = [0i16; V2_HL];
+            for _ in 0..200 {
+                for i in 0..V2_HL {
+                    stm[i] = ((rng.next() % 1000) as i16) - 300;
+                    ntm[i] = ((rng.next() % 1000) as i16) - 300;
+                    ws[i] = ((rng.next() % 255) as i16) - 127;
+                    wn[i] = ((rng.next() % 255) as i16) - 127;
+                }
+                let bias = (rng.next() & 0xFFFF) as i16;
+                let expected = simd::forward_scalar_n::<V2_HL>(&stm, &ntm, &ws, &wn, bias);
+                let actual = unsafe { simd::forward_avx2_n::<V2_HL>(&stm, &ntm, &ws, &wn, bias) };
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn shnn_v2_lazy_finny_matches_full_recompute_on_special_fens_and_250_games() {
+        crate::attacks::init_attacks();
+        let bytes = build_bootstrap_v2_bytes();
+        let net = NnueNetwork::from_bytes(&bytes).expect("SHNN v2 bootstrap must validate");
+        let w2 = net.as_v2().unwrap();
+        let mut stack = AccumulatorStackV2::new();
+        let mut rng = SplitMix64(0xFEED_FACE_8765_4321);
+
+        let special_fens = [
+            Board::START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+            "4k3/8/8/8/8/8/4P3/3RK2R w K - 0 1",
+        ];
+
+        // 1. Direct root parity + symmetry
+        let s0 = evaluate_board_full_v2(&Board::startpos(), w2);
+        let s1 = evaluate_board_full_v2(
+            &Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1").unwrap(),
+            w2,
+        );
+        assert_eq!(s0, s1, "SHNN v2 startpos must be STM-symmetric");
+
+        // 2. 250 random games stressing king-bucket & mirror crossings, castling, EP, promo, null-moves, lazy skip
+        for game_idx in 0..250 {
+            let start_fen = special_fens[game_idx % special_fens.len()];
+            let mut board = Board::from_fen(start_fen).unwrap();
+            stack.reset_root(&board, w2);
+
+            for ply in 0..60usize {
+                if !board.in_check(board.side) && rng.next().is_multiple_of(4) {
+                    let (prev_ep, prev_hash) = board.make_null_move();
+                    stack.record_null_move(ply + 1);
+                    let inc_null = stack.evaluate(ply + 1, &board, w2);
+                    let full_null = evaluate_board_full_v2(&board, w2);
+                    assert_eq!(
+                        inc_null, full_null,
+                        "V2 null-move mismatch at game {game_idx} ply {ply}"
+                    );
+                    board.unmake_null_move(prev_ep, prev_hash);
+                }
+
+                let moves = generate_legal_moves(&mut board);
+                if moves.is_empty() {
+                    break;
+                }
+
+                if moves.len() >= 2 && rng.next().is_multiple_of(3) {
+                    let alt_mv = moves[(rng.next() as usize) % moves.len()];
+                    let alt_undo = board.make_move(alt_mv).unwrap();
+                    stack.record_move(ply + 1, &board, alt_mv, &alt_undo);
+                    let _ = stack.evaluate(ply + 1, &board, w2);
+                    board.unmake_move(alt_mv, alt_undo);
+                }
+
+                let chosen = moves[(rng.next() as usize) % moves.len()];
+                let undo = board.make_move(chosen).unwrap();
+                stack.record_move(ply + 1, &board, chosen, &undo);
+
+                if rng.next().is_multiple_of(2) {
+                    let inc = stack.evaluate(ply + 1, &board, w2);
+                    let sc = stack.evaluate_scalar(ply + 1, &board, w2);
+                    let full = evaluate_board_full_v2(&board, w2);
+                    assert_eq!(
+                        inc,
+                        sc,
+                        "V2 AVX2 != scalar at game {game_idx} ply {}",
+                        ply + 1
+                    );
+                    assert_eq!(
+                        inc,
+                        full,
+                        "V2 Finny mismatch at game {game_idx} ply {} on FEN {}",
                         ply + 1,
                         board.to_fen()
                     );

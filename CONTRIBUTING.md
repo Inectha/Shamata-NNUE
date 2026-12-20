@@ -15,7 +15,7 @@ Thank you for your interest in contributing to **Shamata NNUE**! This project fo
    - Keep `TelemetryLog` defaulting to `<empty>` so parallel `fastchess` runs remain lock-free.
 
 3. **Never Commit Secrets or Large Training Artifacts**
-   - Never commit `lichess.local.toml`, `.env`, API tokens, `*.pgn`, `tools/openings.epd`, or trained `*.nnue` files (only `nets/bootstrap.nnue` is tracked for compile-time embedding).
+   - Never commit `lichess.local.toml`, `.env`, API tokens, `*.pgn`, `tools/openings.epd`, or unapproved large `*.nnue` files (only `nets/bootstrap.nnue`, `nets/gen9_p26.nnue`, and `nets/gen11_c768.nnue` are tracked for compile-time embedding and reference).
 
 ## Local Quality Gate
 

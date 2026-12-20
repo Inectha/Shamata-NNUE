@@ -31,3 +31,23 @@ Houd bij elke afgeronde stap of mijlpaal de relevante logboeken actueel:
 - Voor planning, prioritering, architectuur-sparring, voortgangsbewaking, go/no-go reviews of het gecoördineerd laten uitvoeren van fases gebruik je de **Project Manager**:
   - Skill: `.agents/skills/project-manager/SKILL.md` (met live status-script `.agents/skills/project-manager/scripts/pm_status.ps1`).
   - Agent: `shamata-pm` (`.agents/agents/shamata-pm.md`), direct aanspreekbaar én inzetbaar als subagent.
+
+## 5. Bug Hunter (`shamata-bug-hunter`)
+- Voor diepe correctheids-, pariteits- (`AVX2` vs `scalar-nnue`, `Finny` vs full), UCI/edge-case, datagen/trainer en `SHAMATA_JSON`-contract audits gebruik je de **Bug Hunter**:
+  - Skill: `.agents/skills/bug-hunter/SKILL.md` (met zelflerend geheugen `.agents/skills/bug-hunter/hunt-memory.json` en `.agents/skills/bug-hunter/HUNT_PLAYBOOK.md`).
+  - Agent: `shamata-bug-hunter` (`.agents/agents/shamata-bug-hunter.md`), standaard in `hunt-only` modus; `hunt-and-fix` alleen op expliciete opdracht.
+
+## 6. Eén Gezamenlijk Shamata-NNUE Team (Alle 11 Specialisten) & Release-Overleg met Shamata GUI
+- **De 11 Specialisten (`.agents/agents/`):** `shamata-pm` (leider/eindcoördinator), `shamata-bug-hunter`, `shamata-search-architect`, `shamata-nnue-scientist`, `shamata-simd-perf`, `shamata-datagen-trainer`, `shamata-sprt-qa`, `shamata-uci-gui-bridge`, `shamata-lichess-bot`, `shamata-github-release`, `shamata-community-manager`.
+- **Teamprincipe & PM als Leider:** Alle 11 specialisten werken **altijd als één gezamenlijk team** en beslissen samen over voortgang en prioritering, met `shamata-pm` als eindcoördinator.
+- **Permanente Zelfverbetering:** Na elke audit, patch, benchmark, SPRT-run of release werken betrokken specialisten direct `Docs/PM_LESSONS.md`, `hunt-memory.json` / `HUNT_PLAYBOOK.md` en waar relevant hun eigen checklist/test bij zodat dezelfde regressie niet terugkeert.
+- **Post-Release Grill-Sessie & Tick-Box Roadmap:** Na iedere release komt het volledige team van 11 specialisten samen (o.l.v. `shamata-pm`) voor een korte, kritische grill-sessie; uitkomsten worden omgezet in `Docs/ROADMAP.md` met Markdown tick boxes (`- [x]` / `- [ ]`).
+- **Geautomatiseerde Doc-Sync:** Bij elke mijlpaal/release worden `Cargo.toml`, `README.md`, `CHANGELOG.md` en `Docs/{ROADMAP,NNUE_SPEC,BENCHMARKS,SPRT_LOG,DEV_LOG,PM_LESSONS}.md` synchroon bijgewerkt.
+- **Verplicht Cross-Team Release-Overleg met Shamata GUI (`..\Shamata`):** Vóór elke release van **Shamata-NNUE** óf **Shamata GUI** overlegt `shamata-uci-gui-bridge` (+ `shamata-pm` & `shamata-github-release`) met het GUI-team (`shamata-app-pm` & `shamata-github-lead` in `..\Shamata`):
+  1. Vergelijk SHA-256 van `target/release/shamata.exe` en embedded `nets/gen*.nnue` met `..\Shamata\resources\engines\`.
+  2. Test `uci` + `BroadcastJson=true` + `HumanMode=true/false` + `go infinite`/`stop` tegen `..\Shamata\electron\uciManager.ts` en `src/types/chess.ts`.
+  3. Controleer dat nieuwe lokale engine-versies op `Inectha/Shamata-NNUE` gecommit/getagd zijn voordat `sync-engine.yml` in `Inectha/Shamata` wordt gebruikt (voorkomt stille downgrades!).
+
+## 7. Shamata Unified Team (Alle 26 Specialisten: 15 GUI + 11 NNUE)
+- **Één Overkoepelend Team:** Alle 15 specialisten uit `..\Shamata` en alle 11 specialisten uit `Shamata-NNUE` vormen samen het **26-koppige Shamata Unified Team**, met `shamata-app-pm` (GUI) en `shamata-pm` (NNUE) als co-leiders en `shamata-uci-gui-bridge` als vaste schakel.
+- **Vaste Cross-Repo Koppelingen:** `shamata-bug-hunter` (GUI) ↔ `shamata-bug-hunter` (NNUE) voor contract-QA; `shamata-github-lead` ↔ `shamata-github-release` voor CI/release-gates; `shamata-community-comms` ↔ `shamata-community-manager` voor één gezamenlijke comms-kalender en begrippenlijst; `LichessBotPanel` (desktop) ↔ `shamata-lichess-bot` (headless `shamata_lichess.exe`).

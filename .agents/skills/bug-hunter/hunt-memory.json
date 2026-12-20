@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "lastUpdated": "2026-12-19T15:50:00+01:00",
+  "depthScale": {
+    "L0": "Niet exploratief getest",
+    "L1": "Basisflow / bestaande unit tests",
+    "L2": "Edge-case FENs, boundary values, foutpaden & adversarial UCI",
+    "L3": "Cross-feature stress, scalar/AVX2/Finny pariteit, herhaalde cycli"
+  },
+  "domains": {
+    "01-movegen-and-board": {
+      "depth": "L1",
+      "lastHuntedAt": null,
+      "files": ["src/board.rs", "src/movegen.rs", "src/attacks.rs", "src/zobrist.rs"],
+      "nextLeads": [
+        "Verifieer en-passant pin-randgevallen en Zobrist/polyglot key pariteit na make/unmake + null-move",
+        "Stress-test 50-zetregel, 3-fold repetition en underpromotion-schaak in diepe perft/search"
+      ],
+      "lastSummary": "Geïnitialiseerd; bestaande unit tests groen"
+    },
+    "02-nnue-v1-v2-simd": {
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "files": ["src/nnue/mod.rs", "src/nnue/network.rs", "src/nnue/accumulator.rs", "src/nnue/simd.rs", "src/nnue/v2.rs"],
+      "nextLeads": [
+        "V1/V2 scalar vs AVX2 en Finny pariteit geverifieerd; periodiek herdraaien bij SIMD-wijzigingen"
+      ],
+      "lastSummary": "L3 pariteitscampagne (2026-12-19): cargo test --features scalar-nnue (61/61) en AVX2 cargo test (61/61) groen; bench 9 1 exact 2,418,143 nodes pariteit (AVX2 2.086M vs scalar 1.612M NPS); P1 V1-alloc & P2 from_bytes_v2 guard opgelost"
+    },
+    "03-search-and-tt": {
+      "depth": "L1",
+      "lastHuntedAt": null,
+      "files": ["src/search.rs", "src/tt.rs", "src/see.rs"],
+      "nextLeads": [
+        "Audit Search Wave 3 aanpassingen (tt_pv, cont_corr_hist, rule50, Node-TM) op determinisme en race-conditions",
+        "Test Lazy SMP 4T met snelle stop/ucinewgame/Hash-resize cycli op panics of hangende threads"
+      ],
+      "lastSummary": "Geïnitialiseerd; bench 9 1 baseline actief"
+    },
+    "04-uci-and-shamata-json": {
+      "depth": "L2",
+      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "files": ["src/uci.rs", "src/main.rs"],
+      "nextLeads": [
+        "Test MultiPV 5 op stellingen met 1-2 legale zetten en mat/pat-posities",
+        "Test go nodes 1, go movetime 1, dubbele stop, ongeldige FEN en ontbrekend EvalFile/BookFile"
+      ],
+      "lastSummary": "L2 live UCI + SHAMATA_JSON 2.0 campagne (2026-12-19): BroadcastJson=true + HumanMode=true go depth 5 levert geldige SHAMATA_JSON 2.0 (eval_net=gen11-c768-20m, tb_hit, headline, 3 candidates); alle UCI/JSON unit tests groen"
+    },
+    "05-human-and-wdl": {
+      "depth": "L1",
+      "lastHuntedAt": null,
+      "files": ["src/human.rs", "src/eval.rs"],
+      "nextLeads": [
+        "Controleer probe_move_risk op nul extra heap-allocaties ([L09]) en extreme eval-waarden (+/- mate)",
+        "Test UCI_LimitStrength / UCI_Elo / Skill Level interactie met HumanMode en WDL-clamp plafonds"
+      ],
+      "lastSummary": "HumanGM + WDL kalibratie afgerond in Fase 4"
+    },
+    "06-book-and-syzygy": {
+      "depth": "L2",
+      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "files": ["src/book.rs", "src/syzygy.rs", "src/polyglot_keys.rs"],
+      "nextLeads": [
+        "Optioneel live Syzygy-probe met echte .rtbw/.rtbz bestanden zodra tablebases op testmachine staan"
+      ],
+      "lastSummary": "L2 campagne (2026-12-19): P1 DTZ 50-zetregel & P2 book/SyzygyPath fixes + unit tests groen; live shamata.exe OwnBook (books/gm2001.bin -> e2e4, e7e6) en ontbrekend SyzygyPath foutlogging geverifieerd"
+    },
+    "07-datagen-and-trainer": {
+      "depth": "L2",
+      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "files": ["src/bin/datagen.rs", "src/bin/train_nnue.rs", "tools/train_gpu.py"],
+      "nextLeads": [
+        "P2: Kleine random_plies retry-verbetering in src/bin/datagen.rs:459-462"
+      ],
+      "lastSummary": "L2 pijplijn smoke-test (2026-12-19): datagen.exe (--nodes 100 --games 2 -> 67 pos / 2144B 32B-aligned), train_nnue.exe --help, train_gpu.py py_compile & --help (venv) en alle unit tests groen; P2 64B header-validatie in train_gpu.py afgerond"
+    },
+    "08-lichess-bot-and-exporter": {
+      "depth": "L1",
+      "lastHuntedAt": null,
+      "files": ["src/bin/shamata_lichess.rs", "src/bin/export_lichess.rs"],
+      "nextLeads": [
+        "Test corrupte/lege JSONL-regels in export_lichess.rs en BOT-filter edge-cases",
+        "Controleer shamata_lichess compile/test met --features lichess en disconnect/reconnect-paden"
+      ],
+      "lastSummary": "Geïnitialiseerd; vereist --features lichess check"
+    }
+  }
+}

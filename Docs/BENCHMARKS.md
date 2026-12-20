@@ -22,6 +22,11 @@ Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.
 | 2026-12-19 | `0.1.0-rc.1-f5b` | NNUE `Chess768` `gen9_p26.nnue` | `2910193` | 1684 | 1728143 | Lazy SMP check (`bench 11 1`: `9123484` nodes in `5396 ms`, `1690786 nps`); `CalmTempo10` (`2760480`) gerevert na `-4.1 Elo` |
 | 2026-12-19 | `0.1.0-rc.2` (R1) | NNUE `Chess768` `gen9_p26.nnue` (`EvalFile`) | `2910193` | 1300 | 2238610 | Schone rustige hertest bevestigt dat `1.728M` NPS in `rc.1-f5b` achtergrondlast was |
 | 2026-12-19 | `0.1.0` (R3a) | NNUE `Chess768` **`<embedded>` (`gen9_p26`)** | `2910193` | 1479 | 1967676 | Standalone audit na `<embedded>`-promotie (`55/55` tests + `66/66` lichess, `0` warnings) |
+| 2026-12-19 | `0.2.0-m2-v1` | NNUE `SHNN` v1 `<embedded>` (`gen9_p26`) | `2910193` | 1324 | 2198030 | Schone idle meting na `M2` (`enum NnueState`): exacte zero-regressie node-signature |
+| 2026-12-19 | `0.2.0-m2-v2` | NNUE `SHNN` v2 `dryrun_v2.nnue` (`HalfKAv2-hm`, `HL=768`, `8` out, lazy Finny) | `7552684` | 3758 | 2009761 | **M2 speed-gate PASS (`>= 1.90M NPS`!)**, `91.4%` van `V1`-NPS (`-8.6%` overhead) |
+| 2026-12-19 | `0.2.0-m1-gen11` | NNUE `SHNN` v1 `gen11_c768.nnue` (`20.28M` pure RL) | `2418143` | 1171 | 2065023 | **`-16.9%` nodes** vs `gen9_p26` (`2,910,193`), `+68.6 Elo` (`LOS 99.98%`) |
+| 2026-12-19 | `0.2.0-m3-gen12` | NNUE `SHNN` v2 `gen12_v2.nnue` (`20.28M` pure RL) | `2247195` | 1268 | 1772235 | `-22.8%` nodes vs `gen9_p26`, maar overfit (`-115.2 Elo` vs `gen11_c768` → parked per `[L13]`) |
+| 2026-12-19 | **`0.2.0` GA** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | **1151** | **`2100906`** | Standalone GA audit (`69/69` tests incl. `lichess`, `0` warnings, `-16.9%` nodes vs `0.1.0`) |
 
 *(Historische 6-FEN `bench 7 1` vóór audit-opschoning: `156565` nodes in `90 ms`, `1739611 nps`.)*
 

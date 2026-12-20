@@ -14,7 +14,9 @@ use crate::board::Board;
 use crate::book::probe_book_move;
 use crate::human::{compute_objective_wdl, decide_human_move, HumanConfig, HumanDecision};
 use crate::movegen::perft;
-use crate::search::{run_parallel_search, SearchLimits, SearchPool, SearchResult, MAX_DEPTH};
+use crate::search::{
+    run_parallel_search, PvLine, SearchLimits, SearchPool, SearchResult, MAX_DEPTH,
+};
 use crate::syzygy::SyzygyTablebase;
 use crate::tt::TranspositionTable;
 use crate::types::{Color, Move};
@@ -58,6 +60,29 @@ fn stop_and_join(stop_flag: &Arc<AtomicBool>, handle: &mut Option<JoinHandle<()>
 fn wait_for_join(handle: &mut Option<JoinHandle<()>>) {
     if let Some(h) = handle.take() {
         let _ = h.join();
+    }
+}
+
+/// Builds a synthetic `SearchResult` for an immediate root Syzygy TB hit so Studio
+/// `SHAMATA_JSON` telemetry (`tb_hit: true`, WDL, move) stays accurate without a search.
+fn build_root_tb_search_result(tb_mv: Move, tb_score: i32) -> SearchResult {
+    SearchResult {
+        best_move: tb_mv,
+        score: tb_score,
+        depth: 1,
+        nodes: 1,
+        pv_lines: vec![PvLine {
+            mv: tb_mv,
+            score: tb_score,
+            depth: 1,
+            pv: vec![tb_mv],
+        }],
+        shallow_scores: vec![(tb_mv, tb_score)],
+        root_nodes: vec![(tb_mv, 1)],
+        depth_scores: vec![(tb_mv, vec![tb_score])],
+        tb_hit: true,
+        move_budget_ms: 0,
+        ponder_hit: false,
     }
 }
 
@@ -260,11 +285,22 @@ pub fn run_uci_loop() {
                     tb = if options.syzygy_path.is_empty() {
                         None
                     } else {
-                        SyzygyTablebase::load_dir(
+                        match SyzygyTablebase::load_dir(
                             &resolve_resource_path(&options.syzygy_path).to_string_lossy(),
-                        )
-                        .ok()
-                        .map(Arc::new)
+                        ) {
+                            Ok(loaded) => {
+                                println!(
+                                    "info string Shamata Syzygy TB loaded (max {} pieces): {}",
+                                    loaded.max_pieces(),
+                                    options.syzygy_path
+                                );
+                                Some(Arc::new(loaded))
+                            }
+                            Err(err) => {
+                                println!("info string Shamata SyzygyPath error: {err}");
+                                None
+                            }
+                        }
                     };
                 }
                 if options.eval_file != prev_eval_file {
@@ -322,11 +358,7 @@ pub fn run_uci_loop() {
                 }
 
                 // Probe Syzygy DTZ tables at the root for instant mathematically optimal endgame moves
-                if !is_infinite
-                    && !is_ponder
-                    && !options.human.limit_strength
-                    && !options.human.broadcast_json
-                {
+                if !is_infinite && !is_ponder && !options.human.limit_strength {
                     if let Some(ref tablebase) = tb {
                         if let Some((tb_mv, tb_score)) = tablebase.probe_root_move(&mut board) {
                             let wdl_str = if options.human.show_wdl {
@@ -347,7 +379,19 @@ pub fn run_uci_loop() {
                                 "info string Shamata Syzygy TB exact move: {}",
                                 tb_mv.to_uci()
                             );
-                            println!("bestmove {}", tb_mv.to_uci());
+                            let final_move = if options.human.wants_studio_telemetry() {
+                                let tb_result = build_root_tb_search_result(tb_mv, tb_score);
+                                let (resolved, _) = resolve_post_search_move(
+                                    &board,
+                                    &tb_result,
+                                    &tt,
+                                    &options.human,
+                                );
+                                resolved
+                            } else {
+                                tb_mv
+                            };
+                            println!("bestmove {}", final_move.to_uci());
                             let _ = stdout.flush();
                             continue;
                         }
@@ -1001,5 +1045,25 @@ mod tests {
 
         let _ = fs::remove_file(&rotated_path);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn root_tb_search_result_marks_tb_hit_and_resolves_for_broadcast_json() {
+        crate::attacks::init_attacks();
+        let mut board = Board::from_fen("8/8/8/8/B7/N7/K2k4/8 w - - 0 1").unwrap();
+        let tb_mv = board.parse_uci_move("a4b3").unwrap();
+        let tb_res = build_root_tb_search_result(tb_mv, 19_980);
+        assert!(tb_res.tb_hit);
+        assert_eq!(tb_res.best_move, tb_mv);
+        assert_eq!(tb_res.score, 19_980);
+
+        let tt = TranspositionTable::new(1);
+        let cfg = HumanConfig {
+            broadcast_json: true,
+            ..Default::default()
+        };
+        let (final_mv, decision) = resolve_post_search_move(&board, &tb_res, &tt, &cfg);
+        assert_eq!(final_mv, tb_mv);
+        assert!(decision.is_some());
     }
 }

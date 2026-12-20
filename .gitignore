@@ -16,6 +16,7 @@ config.json
 *.nnue
 !nets/bootstrap.nnue
 !nets/gen9_p26.nnue
+!nets/gen11_c768.nnue
 *.bullet
 *.bin
 

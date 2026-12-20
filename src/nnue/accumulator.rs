@@ -21,8 +21,9 @@ pub struct Accumulator {
 impl Accumulator {
     /// Recomputes both White and Black accumulators from scratch by scanning the 12 piece bitboards.
     pub fn refresh_from_board(&mut self, board: &Board, net: &NnueNetwork) {
-        self.vals[0] = net.weights.feature_biases;
-        self.vals[1] = net.weights.feature_biases;
+        let w = net.as_v1();
+        self.vals[0] = w.feature_biases;
+        self.vals[1] = w.feature_biases;
 
         for color in [Color::White, Color::Black] {
             let c_idx = color.index();
@@ -40,11 +41,11 @@ impl Accumulator {
                     let [w_feat, b_feat] = feature_pair(color, piece, sq);
                     simd::add_feature_inplace(
                         &mut self.vals[0],
-                        &net.weights.feature_weights[w_feat as usize],
+                        &w.feature_weights[w_feat as usize],
                     );
                     simd::add_feature_inplace(
                         &mut self.vals[1],
-                        &net.weights.feature_weights[b_feat as usize],
+                        &w.feature_weights[b_feat as usize],
                     );
                 }
             }
@@ -149,7 +150,7 @@ impl DirtyPiece {
     /// Applies `self` to derive `dst` from `src` using fused SIMD vector operations.
     #[inline]
     pub fn apply(&self, dst: &mut Accumulator, src: &Accumulator, net: &NnueNetwork) {
-        let fw = &net.weights.feature_weights;
+        let fw = &net.as_v1().feature_weights;
         match *self {
             Self::None => {
                 *dst = *src;

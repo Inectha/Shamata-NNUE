@@ -13,7 +13,7 @@
   <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/v/release/Inectha/Shamata-NNUE?include_prereleases&label=Release" alt="Latest Release" /></a>
   <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/downloads/Inectha/Shamata-NNUE/total?label=Downloads" alt="Total Downloads" /></a>
   <img src="https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust" alt="Rust 2021" />
-  <img src="https://img.shields.io/badge/NNUE-SHNN%20v1%20AVX2-00b4d8" alt="NNUE SHNN v1 AVX2" />
+  <img src="https://img.shields.io/badge/NNUE-gen11__c768%20%7C%20SHNN%20v1%2Fv2-00b4d8" alt="NNUE gen11_c768 SHNN v1/v2" />
   <img src="https://img.shields.io/badge/Protocol-UCI-4a4e69" alt="UCI Protocol" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0" /></a>
 </p>
@@ -43,9 +43,9 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 ### Installing in a Chess GUI
 
 1. Download and extract the archive matching your OS/CPU.
-2. Open your UCI chess GUI (**En Croissant**, **Shredder**, **Arena**, **Lucas Chess**, **ChessBase**, **Cute Chess**, or **Shamata GUI**).
+2. Open your UCI chess GUI (**[Shamata Chess Studio](https://github.com/Inectha/Shamata-GUI)**, **En Croissant**, **Arena**, **Lucas Chess**, **ChessBase**, or **Cute Chess**).
 3. Add **`shamata.exe`** (or `./shamata` on Linux) as a UCI engine.
-4. By default `EvalFile = <embedded>` uses the compile-time embedded **`gen9_p26.nnue`** (`shamata-gen9-p26`) network, so the engine plays at full tournament strength immediately out of the box with no external files required. Point `EvalFile` to any compatible `SHNN` v1 `.nnue` network to experiment with alternate nets.
+4. By default `EvalFile = <embedded>` uses the compile-time embedded **`gen11_c768.nnue`** (`20.28M` RL dataset, `SHNN` v1) network, so the engine plays at full strength immediately out of the box with no external files required. Point `EvalFile` to any compatible `SHNN` v1/v2 `.nnue` network to experiment with alternate nets.
 5. *(Optional)* Enable `OwnBook = true` with `BookFile` pointing to a Polyglot `.bin` book, and point `SyzygyPath` to your 3/4/5-piece `.rtbw`/`.rtbz` tablebase directory.
 
 ---
@@ -83,6 +83,9 @@ All matches are recorded in [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md). Key mileston
 | `0.1.0-fase4` (`HumanGM` vs `Objective`) | `Objective` (`gen9_p26`) | `5+0.05` | 400 | `-1.7 ± 23.8` | — | **HumanGM parity** (`4` vs `6` `≥200 cp` blunders) |
 | `0.1.0-rc.1-f5b` (`Shamata-4T`) | `Shamata-1T` (`gen9_p26`) | `3+0.03` | 40 | **`+202.6 ± 108.5`** | `LOS 100.0%` | **Lazy SMP scaling** (`76.25%`, `Hash=64`) |
 | **`0.1.0` (`<embedded>` standalone)** | **`shamata-0.20.0.exe` (HCE)** | **`2+0.02`** | **100** | **`+52.5 ± 53.7`** | **`LOS 97.5%`** | **Standalone GA verified** (no `EvalFile`) |
+| **`0.2.0` (`<embedded>` `gen11_c768`)** | **`0.1.0` (`gen9_p26`)** | **`2+0.02`** | **400** | **`+95.3 ± 29.1`** | **`LOS 100.0%`** | **`0.2.0` Gate 1 Pass (`63.38%`)** |
+| **`0.2.0` (`<embedded>` `gen11_c768`)** | **`shamata-0.20.0.exe` (HCE)** | **`2+0.02`** | **200** | **`+100.0 ± 45.1`** | **`LOS 100.0%`** | **`0.2.0` Gate 2 Pass (`64.00%`)** |
+| **`0.2.0-4T` (`<embedded>` `gen11_c768`)** | **`0.2.0-1T`** | **`3+0.03`** | **40** | **`+214.9 ± 87.2`** | **`LOS 100.0%`** | **Lazy SMP `77.50%` (`Hash=64`)** |
 
 ### Canonical 32-FEN Benchmark (`bench 9 1`, Release Build)
 
@@ -95,6 +98,7 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | `0.1.0-d1-gen9` | `gen9_p26.nnue` (AVX2) | `3,165,408` | `1,470` | `2,153,338` | `ARCH_ID = 1` + D1 search tuning |
 | `0.1.0-fase4` | `gen9_p26.nnue` (AVX2) | `2,910,193` | `1,383` | `2,104,261` | `corr16k` + `lmr1024` + NNUE WDL |
 | **`0.1.0` (GA)** | **`<embedded>` `gen9_p26.nnue` (AVX2)** | **`2,910,193`** | **`1,320`** | **`2,204,691`** | **Standalone release binary (`release/shamata-0.1.0.exe`)** |
+| **`0.2.0` (GA)** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,418,143`** | **`1,151`** | **`2,100,906`** | **`-16.9%` nodes vs `0.1.0`, `69/69` tests** |
 
 ---
 
@@ -171,7 +175,7 @@ cargo build --release --features lichess
 powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action audit
 
 # Run a fastchess SPRT test (requires fastchess & openings book)
-powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action sprt -Concurrency 4 -EvalFile nets\gen9_p26.nnue
+powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action sprt -Concurrency 4 -EvalFile nets\gen11_c768.nnue
 ```
 
 ---
@@ -187,7 +191,7 @@ Every push, pull request, version bump, and release tag is automated with GitHub
     - **`v0.1.0-rc.1`**, **`v0.2.0-beta.1`**, **`v0.2.0-alpha.1`** → published as a **GitHub Pre-release (Release Candidate)**
     - **`v0.1.0`**, **`v0.2.0`** → published as a **Latest Stable GitHub Release**
   - Builds **Windows x64 portable**, **Windows x64 AVX2/v3**, **Linux x64**, generates **`SHA256SUMS.txt`**, and writes automatic release notes.
-- **Shamata App Auto-Sync ([`.github/workflows/notify-shamata-app.yml`](.github/workflows/notify-shamata-app.yml)):** Dispatches `repository_dispatch` (`engine-updated`) to [`Inectha/Shamata`](https://github.com/Inectha/Shamata) on every `v*` tag push (requires `SHAMATA_APP_DISPATCH_TOKEN` secret with `repo` scope).
+- **Shamata App Auto-Sync ([`.github/workflows/notify-shamata-app.yml`](.github/workflows/notify-shamata-app.yml)):** Dispatches `repository_dispatch` (`engine-updated`) to [`Inectha/Shamata-GUI`](https://github.com/Inectha/Shamata-GUI) on every `v*` tag push (requires `SHAMATA_APP_DISPATCH_TOKEN` secret with `repo` scope).
 
 ### Bumping a Version Locally
 
@@ -209,7 +213,8 @@ powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.1.0
 Shamata-NNUE/
 ├── assets/                 # Logo emblem & Windows application icon (.ico)
 ├── nets/
-│   ├── gen9_p26.nnue       # Compile-time embedded default network (SHNN v1)
+│   ├── gen11_c768.nnue     # Compile-time embedded default network (SHNN v1, 20.28M RL)
+│   ├── gen9_p26.nnue       # Previous 0.1.0 reference network
 │   └── bootstrap.nnue      # Deterministic reference bootstrap network
 ├── src/
 │   ├── nnue/               # Accumulator stack, SHNN v1 loader, AVX2 & scalar SIMD
