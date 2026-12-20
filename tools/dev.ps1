@@ -94,7 +94,7 @@ function Invoke-Fastchess([bool]$UseSprt) {
     $tc = "{0:0.##}+{1:0.##}" -f $BaseSec, $IncSec
 
     # Explicitly disable TelemetryLog on both sides to guarantee lock-free parallel SPRT
-    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-0.1.0", "option.TelemetryLog=<empty>")
+    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-0.2.1", "option.TelemetryLog=<empty>")
     $eng2Opts = @("cmd=$baseExe", "name=Shamata-0.20.0", "option.TelemetryLog=<empty>")
     if ($EvalFile -and $EvalFile.Trim().Length -gt 0) {
         $evalResolved = (Resolve-Path $EvalFile).Path

@@ -676,4 +676,128 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn en_passant_horizontal_diagonal_pins_and_check_resolution() {
+        crate::attacks::init_attacks();
+
+        // 1. Horizontal rank-5 pin: b5xc6 would expose White Ka5 to Black rh5 -> MUST be illegal
+        let mut h_pin = Board::from_fen("7k/8/8/KPp4r/8/8/8/8 w - c6 0 1").unwrap();
+        let ep_illegal = Move::new(33, 42, Move::FLAG_EP_CAPTURE); // b5c6
+        assert!(!generate_legal_moves(&mut h_pin).contains(&ep_illegal));
+        let hash_before = h_pin.hash;
+        assert!(h_pin.make_move(ep_illegal).is_none());
+        assert_eq!(h_pin.hash, hash_before);
+        assert_eq!(h_pin.ep_square, Some(42));
+
+        // 2. Diagonal pin (a2-f7): d5xc6 leaves the pin ray -> illegal; d5xe6 stays on ray -> legal
+        let mut d_pin_illegal = Board::from_fen("7k/5b2/8/2pP4/8/8/K7/8 w - c6 0 1").unwrap();
+        let d5c6 = Move::new(35, 42, Move::FLAG_EP_CAPTURE);
+        assert!(!generate_legal_moves(&mut d_pin_illegal).contains(&d5c6));
+        assert!(d_pin_illegal.make_move(d5c6).is_none());
+
+        let mut d_pin_legal = Board::from_fen("7k/5b2/8/3Pp3/8/8/K7/8 w - e6 0 1").unwrap();
+        let d5e6 = Move::new(35, 44, Move::FLAG_EP_CAPTURE);
+        assert!(generate_legal_moves(&mut d_pin_legal).contains(&d5e6));
+
+        // 3. EP capture resolving direct pawn check (Kf4 checked by e5)
+        let mut check_ep = Board::from_fen("7k/8/8/3Pp3/5K2/8/8/8 w - e6 0 1").unwrap();
+        assert!(check_ep.in_check(Color::White));
+        let legal = generate_legal_moves(&mut check_ep);
+        assert!(legal.contains(&d5e6));
+        let undo = check_ep.make_move(d5e6).unwrap();
+        assert!(!check_ep.in_check(Color::White));
+        assert_eq!(check_ep.hash, check_ep.compute_hash());
+        check_ep.unmake_move(d5e6, undo);
+        assert_eq!(check_ep.hash, check_ep.compute_hash());
+    }
+
+    #[test]
+    fn zobrist_and_polyglot_parity_across_make_unmake_and_null_move() {
+        crate::attacks::init_attacks();
+        // Position with castling rights + EP square where Black has an EP-capable pawn (c4)
+        let mut board = Board::from_fen("r3k2r/8/8/8/1Pp5/8/8/R3K2R b KQkq b3 0 1").unwrap();
+        let orig_hash = board.hash;
+        let orig_poly = crate::book::polyglot_hash(&board);
+        assert_eq!(orig_hash, board.compute_hash());
+
+        // Null-move clears ep_square and flips side, then unmake_null_move restores both hashes
+        let (prev_ep, prev_hash) = board.make_null_move();
+        assert_eq!(board.ep_square, None);
+        assert_eq!(board.hash, board.compute_hash());
+        assert_ne!(board.hash, orig_hash);
+        assert_ne!(crate::book::polyglot_hash(&board), orig_poly);
+        board.unmake_null_move(prev_ep, prev_hash);
+        assert_eq!(board.ep_square, Some(17)); // b3
+        assert_eq!(board.hash, orig_hash);
+        assert_eq!(crate::book::polyglot_hash(&board), orig_poly);
+
+        // Exercise every legal move (including castling and EP) + nested null move
+        let moves = generate_legal_moves(&mut board);
+        for mv in moves {
+            let undo = board.make_move(mv).unwrap();
+            assert_eq!(board.hash, board.compute_hash());
+            let child_poly = crate::book::polyglot_hash(&board);
+            assert_ne!(child_poly, 0);
+            if !board.in_check(board.side) {
+                let (ep2, h2) = board.make_null_move();
+                assert_eq!(board.hash, board.compute_hash());
+                board.unmake_null_move(ep2, h2);
+                assert_eq!(crate::book::polyglot_hash(&board), child_poly);
+            }
+            board.unmake_move(mv, undo);
+            assert_eq!(board.hash, orig_hash);
+            assert_eq!(crate::book::polyglot_hash(&board), orig_poly);
+        }
+    }
+
+    #[test]
+    fn fifty_move_rule_threefold_repetition_and_underpromotion_check() {
+        crate::attacks::init_attacks();
+        let mut board = Board::startpos();
+        let cycle = ["g1f3", "g8f6", "f3g1", "f6g8"];
+
+        // First 4-ply cycle -> 2-fold repetition (search detects at ply>=4, game requires 3-fold)
+        for uci in cycle {
+            let mv = board.parse_uci_move(uci).unwrap();
+            let _ = board.make_move(mv).unwrap();
+        }
+        assert_eq!(board.halfmove, 4);
+        assert!(board.is_repetition());
+        assert!(board.is_search_repetition(4));
+        assert!(!board.is_search_repetition(0)); // Only 2-fold so far
+
+        // Second 4-ply cycle -> 3-fold repetition
+        for uci in cycle {
+            let mv = board.parse_uci_move(uci).unwrap();
+            let _ = board.make_move(mv).unwrap();
+        }
+        assert_eq!(board.halfmove, 8);
+        assert!(board.is_search_repetition(0));
+
+        // Pawn move resets halfmove to 0, and unmake restores 8
+        let e2e4 = board.parse_uci_move("e2e4").unwrap();
+        let undo = board.make_move(e2e4).unwrap();
+        assert_eq!(board.halfmove, 0);
+        assert!(!board.is_repetition());
+        board.unmake_move(e2e4, undo);
+        assert_eq!(board.halfmove, 8);
+        assert!(board.is_repetition());
+
+        // Capture-underpromotion giving check: e7xd8=N+ vs Kf7
+        let mut promo_board = Board::from_fen("3r4/4Pk2/8/8/8/8/8/4K3 w - - 12 40").unwrap();
+        let pre_fen = promo_board.to_fen();
+        let pre_hash = promo_board.hash;
+        let pre_phase = promo_board.phase;
+        let cap_under = promo_board.parse_uci_move("e7d8n").unwrap();
+        let u_promo = promo_board.make_move(cap_under).unwrap();
+        assert!(promo_board.in_check(Color::Black));
+        assert_eq!(promo_board.halfmove, 0);
+        assert_eq!(promo_board.hash, promo_board.compute_hash());
+        assert_eq!(promo_board.phase, promo_board.compute_phase());
+        promo_board.unmake_move(cap_under, u_promo);
+        assert_eq!(promo_board.to_fen(), pre_fen);
+        assert_eq!(promo_board.hash, pre_hash);
+        assert_eq!(promo_board.phase, pre_phase);
+    }
 }

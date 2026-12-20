@@ -60,7 +60,7 @@
   - [x] `4c` — Post-LMR `do_deeper_search` / `do_shallower_search` → **Rejected & Reverted** (`-4.3 ± 12.9 Elo`, `1600g`, `LLR -1.42`).
   - [x] `4d` — `rule50` eval-scaling → **Rejected & Reverted** (`-3.5 ± 12.8 Elo`, `1600g`, `LLR -1.28`).
   - [x] `4e` — `Node-TM` reeds geïmplementeerd via `compute_effective_soft_ms` + `pv1_root_nodes` in `src/search.rs`.
-- [ ] **M5 — `bug-hunter` Hardening, WDL-Herijking (`[L09]`), Embedded Promotie & `0.2.0` GA:**
+- [x] **M5 — `bug-hunter` Hardening, Embedded Promotie & `0.2.0` GA:**
   - [x] `bug-hunter` fixes (uit statische audit 2026-12-19):
     - [x] **`P1`:** `src/syzygy.rs:78-86` — `probe_root_move` `halfmove + |dtz| > 100` / cursed-win check naar `0` + regressietest.
     - [x] **`P1`:** `src/nnue/network.rs:382-387` — schrap onnodige `~790 KB` V1-allocatie bij `from_bytes_v2` via `NnueWeightsKind`.
@@ -68,19 +68,42 @@
     - [x] **`P2`:** `src/uci.rs:259-269,324-354` — log `SyzygyPath` error + expliciet `broadcast_json` root-TB besluit.
     - [x] **`P2`:** `src/book.rs:162,190` — `weight == 0` filter + corrupt/lege `.bin` tests.
     - [x] **`P2`:** `tools/train_gpu.py:313-322` — volledige 64B header-validatie in `load_shnn_into_model`.
-  - [x] `bug-hunter` `L0`-campagne: `06-book-and-syzygy` (`L2`), `07-datagen-and-trainer` (`L2`), `02-nnue-v1-v2-simd` (`L3`, `scalar-nnue` vs `AVX2` `61/61` tests + exact `2,418,143` nodes `bench 9 1` pariteit) & `04-uci-and-shamata-json` (`L2`, live `SHAMATA_JSON` 2.0) geverifieerd; `0` open `P0/P1`-bugs.
-  - [ ] Gezamenlijke `ObjWDL` + `HumanWDL` herijking (incl. `.clamp()`-plafonds) op `>= 200k` `depth >= 9` `gen11_c768`-PGN's (`[L09]`).
+  - [x] `bug-hunter` `0.2.0` campagne: `06-book-and-syzygy` (`L2`), `07-datagen-and-trainer` (`L2`), `02-nnue-v1-v2-simd` (`L3`, `scalar-nnue` vs `AVX2` `61/61` tests + exact `2,418,143` nodes `bench 9 1` pariteit) & `04-uci-and-shamata-json` (`L2`, live `SHAMATA_JSON` 2.0) geverifieerd; `0` open `P0/P1`-bugs.
   - [x] Embedded promotie in `src/nnue/network.rs`: `include_bytes!("../../nets/gen11_c768.nnue")` (`"gen11-c768-20m"`, tests groen per `[L11]`), versie `0.2.0`, `lichess.toml`, `shamata_lichess.exe` rebuild, `release/shamata-0.2.0.exe` + `release/shamata_lichess-0.2.0.exe`.
-  - [x] **Standalone GA-validaties gedraaid (`0.2.0` vs `0.1.0` / `0.20.0` / SMP / `HumanGM`):**
+  - [x] **Standalone `0.2.0` GA-validaties:**
     1. **`+95.3 ± 29.1 Elo`** (`400g @ 2+0.02`, **`LOS 100.00%`**) vs `0.1.0` GA (`gen9_p26`) — **PASS!**
     2. **`+100.0 ± 45.1 Elo`** (`200g @ 2+0.02`, **`LOS 100.00%`**) vs `shamata-0.20.0.exe` (HCE) — **PASS!**
-    3. `bench 9 1` idle: **`2.101M NPS`** (`2,418,143` nodes, `-16.9%` vs `0.1.0`) — **PASS!**
+    3. `bench 9 1` idle (`0.2.0` GA): **`2.101M NPS`** (`2,418,143` nodes, `-16.9%` vs `0.1.0`) — **PASS!**
     4. Lazy SMP `4T vs 1T`: **`+214.9 ± 87.2 Elo`** (`40g @ 3+0.03`, `Hash=64`, **`LOS 100.00%`**) — **PASS!**
-    5. `HumanGM` (`MultiPV=3`) vs `Objective`: `-79.5 ± 42.2 Elo` (`200g @ 5+0.05`) — **Follow-up (`[L14]`)**.
+    5. `HumanGM` (`0.2.0` `MultiPV=3`) vs `Objective`: `-79.5 ± 42.2 Elo` (`200g @ 5+0.05`) — **opgepakt in `0.2.1` M6 (`[L14]`)**.
     6. `tools/dev.ps1 -Action audit` + `cargo test --features lichess`: **`69/69` groen, `0` warnings** — **PASS!**
-    7. `tools/dev.ps1 -Action audit` (0 warnings, alle tests groen) + docs sync (`ROADMAP`, `BENCHMARKS`, `SPRT_LOG`, `DEV_LOG`, `CONCEPT`).
 
-## `0.3.0` — Architectuursprong (`SHNN` v2 op `50M+`) & Parkeerlijst (Scope-Freeze)
-- [ ] `gen12_v2` / `gen13_v2` (`SHNN` v2 `HalfKAv2-hm`) hertrainen zodra pure eigen RL-data `>= 50M–100M` posities (incl. sterkere teacher / diepere nodes).
-- [ ] Search Wave 4 (`tt_pv` v2 / `cont_corr_hist` v2 alleen opnieuw testen met nieuw netwerk).
-- [ ] Studio 2.0 / nieuwe `HumanMode`- & Lichess-features, multi-layer NNUE (`L2`), `AVX-512`/`VNNI`, volledige SPSA-tuning.
+## `0.2.1` — Post-`0.2.0` M5/M6 Hardening, WDL-Herijking (`[L09]`) & `HumanGM` Blitz-Herstel (`[L14]`)
+- [x] **`P2` `datagen.rs:459-462` & `bug-hunter` L2-campagne (`2026-12-20`):**
+  - [x] Begrensde `sample_playable_start_board` retry/reset-loop bij terminale openingsposities + regressietest (`src/bin/datagen.rs`).
+  - [x] `01-movegen-and-board` (`L2`), `03-search-and-tt` (`L2`, Lazy SMP `4T` `stop`/`ucinewgame`/`Hash` stress), `05-human-and-wdl` (`L2`, WDL-invariants, `±MATE_THRESHOLD`, `UCI_Elo 800..3000`, `Objective` zero-extra-probe) & `08-lichess-bot-and-exporter` (`L2`) geverifieerd; `0` open `P0/P1/P2`-bugs.
+- [x] **Gezamenlijke `ObjWDL` + `HumanWDL` herijking (`[L09]`):** op `71.540` `depth >= 9` `gen11_c768`-posities uit `600` partijen (`58.089` `ply < 140` & `|cp| <= 1000` fit: `a = 262.0, b = 199.0`, `Binned-RMSE = 0.0344` vs `0.1254` op `gen9_p26`; `HumanWDL` `(262.0, 210.0)`-anker, `.clamp(35.0, 265.0)` / `.clamp(185.0, 380.0)`).
+- [x] **`HumanGM` blitz-herstel (`[L14]`):** `adjust_limits` (`<200ms MultiPV=1`, `<750ms MultiPV=2`), `<8`-ply `Balanced` guard, `2_000`-node blitz risk probe; `400`-partijen `5+0.05` `fastchess` validatie vs `Objective`: **`+10.43 ± 23.73 Elo` (`LOS 80.60%`, `51.50%`)**.
+- [x] **`0.2.1` Kwaliteitspoort & Hygiene:** `tools/dev.ps1 -Action audit` (`69` base tests, `bench 9 1` = exact `2,418,143` nodes) + `--features lichess` (`12/12`) + `--features scalar-nnue` (`62/62`) + `SHNN` v2 runtime tests (`3/3`) groen (`0` warnings), `toml 1.2` (`native-tls = "=0.2.14"` gepind), docs & `SHA256SUMS.txt` gesynct.
+
+## `0.3.0` — Architectuursprong (`SHNN` v2 op `50M–100M+`) & Search Wave 4
+- [ ] **Dataset-opschaling (`>= 50M–100M+` posities):**
+  - [ ] Genereer homogene pure RL-dataset (`>= 50M–100M+` posities, diepere nodes `--nodes 20000+` / sterke teacher rescore) in `C:\ShamataData\gen13\`.
+  - [ ] Verifieer pre-training `datagen` + `train_gpu.py --arch v2` throughput en bucket-balans (`0..7` output-buckets, `0..11` king-buckets) per `[L05]`/`[L13]`.
+- [ ] **Netwerktraining & Validatie (`gen13_v2`, `SHNN` v2 `HalfKAv2-hm`):**
+  - [ ] Train `gen13_v2.nnue` (`HL=768`, `8` output-buckets, dubbele gefuseerde factorizer, block-val) zonder overfit (`val_loss < 0.00155`).
+  - [ ] `fastchess` validatie-gate (`>= 400g`): `gen13_v2` verslaat `gen11_c768` met statistische significantie (`LOS >= 99%`).
+- [ ] **Search Wave 4 (op `SHNN` v2 baseline):**
+  - [ ] Her-evalueer `tt_pv` v2, `cont_corr_hist` v2 en diepe Search-heuristieken afzonderlijk via `fastchess` SPRT (`elo0=0, elo1=10`).
+- [ ] **Lichess & Studio 2.0 Prep:**
+  - [ ] Houd `SHAMATA_JSON 2.0` backwards-compatible en voeg evt. additieve Studio-telemetrie toe in overleg met `Shamata` GUI.
+
+## `v1.0` — CCRL-Volwassenheid & Shamata GUI `v2.0` Integratie
+- [ ] **SIMD & Inferentie (`AVX-512` / `VNNI`):**
+  - [ ] Runtime CPU-feature detectie + `AVX-512` / `VNNI` `SCReLU`-kernels met strikte bit-identiteits- en overflow-tests (`avx512 == avx2 == scalar`).
+- [ ] **Multi-layer NNUE (`L2`):**
+  - [ ] Ontwerp en benchmark compacte `L2`-laag (`768x2 -> 16/32 -> 1/8`) zonder `>10%` NPS-verlies en met SPRT-winst op `100M+` dataset.
+- [ ] **Volledige SPSA-Tuning:**
+  - [ ] Geautomatiseerde SPSA-campagne op LMR, futility, singular margins, probcut en time-management (`compute_move_budget` / `Node-TM`).
+- [ ] **Shamata GUI `v2.0` Product-Integratie:**
+  - [ ] Naadloze bundling (`x86-64-v2` + `AVX2`/`AVX-512` dispatch), verklaarbare GM-analyse, live broadcast en Lichess-bot integratie met `Shamata` GUI `v2.0`.

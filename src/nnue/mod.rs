@@ -152,7 +152,7 @@ pub fn active_network() -> Arc<NnueNetwork> {
         .clone()
 }
 
-/// Resets the active NNUE network to the compile-time embedded `nets/gen9_p26.nnue`.
+/// Resets the active NNUE network to the compile-time embedded `nets/gen11_c768.nnue`.
 pub fn load_embedded_network() -> Result<Arc<NnueNetwork>, NnueError> {
     let net = NnueNetwork::embedded();
     *network_slot().write().expect("NNUE RwLock not poisoned") = net.clone();

@@ -413,5 +413,52 @@ mod tests {
             epd_position_key("8/8/8/8/8/8/8/4K2k w - - 0 1"),
             Some("8/8/8/8/8/8/8/4K2k w - -".to_string())
         );
+        assert_eq!(epd_position_key("8/8/8/8 w - -"), None);
+        assert_eq!(epd_position_key("8/8/8/8/8/8/8/4K2k x - - 0 1"), None);
+        assert_eq!(epd_position_key(""), None);
+    }
+
+    #[test]
+    fn corrupt_empty_jsonl_and_bot_filter_edge_cases() {
+        let lines = vec![
+            "",
+            "   \t  ",
+            "{",
+            "{not_closed",
+            r#"{"missing_event":123}"#,
+            r#"{"event":"game_start"}"#, // missing game_id -> parse error
+            // Missing `opponent_is_bot`: only ONE side has "BOT " -> treated as human game
+            r#"{"event":"game_start","game_id":"g_onebot","white":"BOT Shamata","black":"ClubPlayer"}"#,
+            // Missing `opponent_is_bot`: BOTH sides have "BOT " -> treated as BOT game
+            r#"{"event":"game_start","game_id":"g_twobot","white":"BOT Shamata","black":"BOT Stockfish"}"#,
+            // Unclosed escape in `fen` on a BOT game -> parse error (no panic)
+            r#"{"event":"move","game_id":"g_twobot","src":"Search","fen":"bad\"}"#,
+            // Move for `g_onebot` -> skipped under bots_only=true, exported under bots_only=false
+            r#"{"event":"move","game_id":"g_onebot","src":"Search","fen":"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1","fullmove":1,"depth":14,"eval_cp":12,"volatility_cp":100}"#,
+            // Move for unknown game_id (no game_start) -> skipped under bots_only=true
+            r#"{"event":"move","game_id":"g_unknown","src":"Search","fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2","fullmove":2,"depth":14,"eval_cp":15,"tension_cp":150}"#,
+            // Move for `g_twobot` with invalid FEN -> counted as parse error
+            r#"{"event":"move","game_id":"g_twobot","src":"Search","fen":"invalid_fen","fullmove":1,"depth":14,"eval_cp":15,"tension_cp":150}"#,
+            // Move for `g_twobot` below min_depth -> ignored
+            r#"{"event":"move","game_id":"g_twobot","src":"Search","fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2","fullmove":2,"depth":4,"eval_cp":15,"tension_cp":200}"#,
+            // Move for `g_twobot` using `obj_cp` and no `best_uci` -> exported without `bm`
+            r#"{"event":"move","game_id":"g_twobot","src":"Search","fen":"r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3","fullmove":3,"depth":12,"obj_cp":20,"volatility_cp":95}"#,
+        ];
+
+        let cfg_bots = FilterConfig::default();
+        let (epd_bots, stats_bots) = export_from_lines(lines.iter().copied(), &cfg_bots);
+        assert_eq!(stats_bots.lines_read, 12); // 2 blank lines skipped
+        assert_eq!(stats_bots.parse_errors, 6);
+        assert_eq!(stats_bots.games_seen, 2);
+        assert_eq!(stats_bots.exported, 1);
+        assert!(!epd_bots[0].contains(" bm "));
+        assert!(epd_bots[0].contains("id \"g_twobot_m3\";"));
+
+        let cfg_all = FilterConfig {
+            bots_only: false,
+            ..Default::default()
+        };
+        let (_epd_all, stats_all) = export_from_lines(lines, &cfg_all);
+        assert_eq!(stats_all.exported, 3);
     }
 }

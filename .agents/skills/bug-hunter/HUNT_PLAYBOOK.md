@@ -39,3 +39,11 @@ Dit playbook vertaalt bekende schaakengine- en `Shamata-NNUE`-bugs (`Docs/PM_LES
 ## 9. Publieke Loader-Subfuncties Zelfstandig Bounds-Checken
 - **Faalpatroon:** Een `pub` helper zoals `from_bytes_v2` leunt stilzwijgend op header- en lengtechecks van `from_bytes` en panickt bij directe aanroep met korte/corrupte buffers.
 - **Jachtregel:** Valideer `len >= HEADER_SIZE`, magic, versie en afmetingen altijd in elke `pub` parserfunctie zelf + negatieve unit test (`&[]`, foute magic).
+
+## 10. `random_plies` Retry-Loop & Terminale Startposities (`datagen.rs`)
+- **Faalpatroon:** Een eenmalige `break` op `legal.is_empty()` tijdens `random_plies` her-samplet een bord maar slaat de resterende random plies over (en kan zelfs op een terminale openingsstelling blijven hangen).
+- **Jachtregel:** Gebruik een begrensde retry-loop (`sample_playable_start_board`) die zowel `legal.is_empty()` tijdens `random_plies` als terminale/remise eindposities na `random_plies` opnieuw probeert (met veilige `startpos`-fallback) + regressietest met mat/pat-FENs.
+
+## 11. Lazy SMP `SearchPool` Concurrency (`stop` / `ucinewgame` / `Hash` Resize)
+- **Faalpatroon:** Snelle asynchrone `stop`-signalen, `pool.clear()`/`tt.clear()` (`ucinewgame`) en `TranspositionTable`-resizes kunnen bij race-conditions worker-deadlocks, vervuilde history/TT-state of illegale root-zetten veroorzaken.
+- **Jachtregel:** Draai periodiek een 4T `SearchPool`-stresstest die `stop`, `clear()` en `Hash`-resizes (`1 ↔ 64 MB`) afwisselt, gevolgd door een schone tactische search.

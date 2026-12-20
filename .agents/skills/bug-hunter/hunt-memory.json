@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-19T15:50:00+01:00",
+  "lastUpdated": "2026-12-20T04:12:00+01:00",
   "depthScale": {
     "L0": "Niet exploratief getest",
     "L1": "Basisflow / bestaande unit tests",
@@ -9,14 +9,13 @@
   },
   "domains": {
     "01-movegen-and-board": {
-      "depth": "L1",
-      "lastHuntedAt": null,
+      "depth": "L2",
+      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
       "files": ["src/board.rs", "src/movegen.rs", "src/attacks.rs", "src/zobrist.rs"],
       "nextLeads": [
-        "Verifieer en-passant pin-randgevallen en Zobrist/polyglot key pariteit na make/unmake + null-move",
-        "Stress-test 50-zetregel, 3-fold repetition en underpromotion-schaak in diepe perft/search"
+        "Optioneel L3 cross-check perft(5) en random-game Zobrist + polyglot_hash + phase pariteit over 1000+ zetten"
       ],
-      "lastSummary": "Geïnitialiseerd; bestaande unit tests groen"
+      "lastSummary": "L2 campagne (2026-12-20): en-passant horizontale/diagonale pins & EP-schaakopheffing, Zobrist + polyglot_hash pariteit over make/unmake + make_null_move/unmake_null_move, 50-zetregel (halfmove reset/restore), 2-fold vs 3-fold repetition en slag-onderpromotie met schaak geverifieerd in src/board.rs"
     },
     "02-nnue-v1-v2-simd": {
       "depth": "L3",
@@ -28,14 +27,13 @@
       "lastSummary": "L3 pariteitscampagne (2026-12-19): cargo test --features scalar-nnue (61/61) en AVX2 cargo test (61/61) groen; bench 9 1 exact 2,418,143 nodes pariteit (AVX2 2.086M vs scalar 1.612M NPS); P1 V1-alloc & P2 from_bytes_v2 guard opgelost"
     },
     "03-search-and-tt": {
-      "depth": "L1",
-      "lastHuntedAt": null,
+      "depth": "L2",
+      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
       "files": ["src/search.rs", "src/tt.rs", "src/see.rs"],
       "nextLeads": [
-        "Audit Search Wave 3 aanpassingen (tt_pv, cont_corr_hist, rule50, Node-TM) op determinisme en race-conditions",
-        "Test Lazy SMP 4T met snelle stop/ucinewgame/Hash-resize cycli op panics of hangende threads"
+        "Audit Node-TM (4e actief; Wave-3 4a..4d gerevert) determinisme bij tijdnood en L3 multi-thread node-consistentie"
       ],
-      "lastSummary": "Geïnitialiseerd; bench 9 1 baseline actief"
+      "lastSummary": "L2 campagne (2026-12-20): stale Wave-3 note opgeschoond (4a..4d gerevert, 4e Node-TM actief); Lazy SMP 4T snelle stop / ucinewgame (pool.clear + tt.clear) / Hash resize (1<->64 MB) stresstest in src/search.rs zonder panics of hangende threads; bench 9 1 exact 2,418,143 nodes"
     },
     "04-uci-and-shamata-json": {
       "depth": "L2",
@@ -48,14 +46,13 @@
       "lastSummary": "L2 live UCI + SHAMATA_JSON 2.0 campagne (2026-12-19): BroadcastJson=true + HumanMode=true go depth 5 levert geldige SHAMATA_JSON 2.0 (eval_net=gen11-c768-20m, tb_hit, headline, 3 candidates); alle UCI/JSON unit tests groen"
     },
     "05-human-and-wdl": {
-      "depth": "L1",
-      "lastHuntedAt": null,
+      "depth": "L2",
+      "lastHuntedAt": "2026-12-20T04:05:00+01:00",
       "files": ["src/human.rs", "src/eval.rs"],
       "nextLeads": [
-        "Controleer probe_move_risk op nul extra heap-allocaties ([L09]) en extreme eval-waarden (+/- mate)",
-        "Test UCI_LimitStrength / UCI_Elo / Skill Level interactie met HumanMode en WDL-clamp plafonds"
+        "Optioneel L3 stress-check met BroadcastJson=true over alle Style x SparringFocus combinaties bij diepe MultiPV>=3 lijnen"
       ],
-      "lastSummary": "HumanGM + WDL kalibratie afgerond in Fase 4"
+      "lastSummary": "M6 L2 campagne (2026-12-20): [L09] ObjWDL (a=262.0, b=199.0) + HumanWDL (262.0/210.0-anker, clamp 35..265 / 185..380) gekalibreerd op 71.540 depth>=9 gen11_c768-posities (58.089 ply<140 RMSE=0.0344); [L14] HumanGM blitz-herstel (<200ms MultiPV=1, <750ms MultiPV=2, <8-ply Balanced guard, 2k blitz probe) gevalideerd in fastchess 5+0.05 (400g: +10.43 +/- 23.73 Elo, LOS 80.60%); unit/regressietests voor WDL-som==1000, monotoniciteit, +/-MATE_THRESHOLD, UCI_Elo 800..3000 & Objective zero-extra-probe invariant toegevoegd en groen"
     },
     "06-book-and-syzygy": {
       "depth": "L2",
@@ -68,22 +65,21 @@
     },
     "07-datagen-and-trainer": {
       "depth": "L2",
-      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
       "files": ["src/bin/datagen.rs", "src/bin/train_nnue.rs", "tools/train_gpu.py"],
       "nextLeads": [
-        "P2: Kleine random_plies retry-verbetering in src/bin/datagen.rs:459-462"
+        "P2 random_plies retry-bug opgelost (2026-12-20); periodiek herdraaien bij opening-sampler wijzigingen"
       ],
-      "lastSummary": "L2 pijplijn smoke-test (2026-12-19): datagen.exe (--nodes 100 --games 2 -> 67 pos / 2144B 32B-aligned), train_nnue.exe --help, train_gpu.py py_compile & --help (venv) en alle unit tests groen; P2 64B header-validatie in train_gpu.py afgerond"
+      "lastSummary": "L2 pijplijn + P2-fix (2026-12-20): src/bin/datagen.rs:459-462 P2 opgelost met begrensde sample_playable_start_board retry/fallback loop + regressietest voor terminale openingsposities; alle unit tests groen"
     },
     "08-lichess-bot-and-exporter": {
-      "depth": "L1",
-      "lastHuntedAt": null,
+      "depth": "L2",
+      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
       "files": ["src/bin/shamata_lichess.rs", "src/bin/export_lichess.rs"],
       "nextLeads": [
-        "Test corrupte/lege JSONL-regels in export_lichess.rs en BOT-filter edge-cases",
-        "Controleer shamata_lichess compile/test met --features lichess en disconnect/reconnect-paden"
+        "Optioneel L3 mock-server HTTP/NDJSON reconnect- en heartbeat-timeout stresstest voor LichessClient"
       ],
-      "lastSummary": "Geïnitialiseerd; vereist --features lichess check"
+      "lastSummary": "L2 campagne (2026-12-20): export_lichess.rs lege/corrupte JSONL-regels, ongesloten escapes, ontbrekende opponent_is_bot & BOT-filter randgevallen + shamata_lichess BotConfig::sanitize, ontbrekende expliciete config & cloud-TB all-repeat fallback geverifieerd (--features lichess)"
     }
   }
 }

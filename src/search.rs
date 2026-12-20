@@ -3111,4 +3111,88 @@ mod tests {
             "expected reasonable startpos qsearch_eval score, got {score}"
         );
     }
+
+    #[test]
+    fn lazy_smp_4t_rapid_stop_ucinewgame_and_hash_resize_stress() {
+        crate::attacks::init_attacks();
+        let boards = [
+            Board::startpos(),
+            Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
+                .unwrap(),
+        ];
+
+        let mut pool = SearchPool::new(4);
+        let mut tt = Arc::new(TranspositionTable::new(1));
+
+        for cycle in 0..8usize {
+            // Alternate Hash size (1 MB <-> 64 MB) and ucinewgame (`pool.clear()` + `tt.clear()`)
+            let hash_mb = if cycle.is_multiple_of(2) { 1 } else { 64 };
+            if cycle.is_multiple_of(3) {
+                tt = Arc::new(TranspositionTable::new(hash_mb));
+            } else {
+                tt.clear();
+            }
+            pool.clear();
+
+            let mut board = boards[cycle % boards.len()].clone();
+            let legal = generate_legal_moves(&mut board);
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_trigger = stop.clone();
+            let killer = thread::spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(3));
+                stop_trigger.store(true, Ordering::Relaxed);
+            });
+
+            let limits = SearchLimits {
+                max_depth: 20,
+                emit_info: false,
+                ..Default::default()
+            };
+            let res = pool.search(&board, tt.clone(), 4, limits, stop, None, None);
+            let _ = killer.join();
+
+            if res.best_move != Move::NONE {
+                assert!(
+                    legal.contains(&res.best_move),
+                    "4T stress cycle {cycle} returned illegal move {}",
+                    res.best_move.to_uci()
+                );
+            }
+        }
+
+        // Also exercise one-shot `run_parallel_search` at 4T with immediate/short stop and post-stress sanity
+        let stop_imm = Arc::new(AtomicBool::new(true));
+        let _ = run_parallel_search(
+            &boards[0],
+            tt.clone(),
+            4,
+            SearchLimits {
+                max_depth: 10,
+                emit_info: false,
+                ..Default::default()
+            },
+            stop_imm,
+            None,
+        );
+
+        // Final clean 4T search must solve mate-in-one cleanly with zero worker/TT corruption
+        tt.clear();
+        pool.clear();
+        let mate_board = Board::from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1").unwrap();
+        let res = pool.search(
+            &mate_board,
+            tt,
+            4,
+            SearchLimits {
+                max_depth: 4,
+                emit_info: false,
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+            None,
+            None,
+        );
+        assert_eq!(res.best_move.to_uci(), "d1d8");
+        assert!(res.score > MATE_THRESHOLD);
+    }
 }

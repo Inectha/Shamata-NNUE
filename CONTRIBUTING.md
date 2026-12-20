@@ -38,10 +38,10 @@ This checks:
 - Version bumps follow **Semantic Versioning** (`MAJOR.MINOR.PATCH` and pre-releases like `0.2.0-rc.1`).
 - Use the helper script to bump `Cargo.toml`, verify `Cargo.lock`, commit, and tag:
   ```powershell
-  powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.0-rc.1
+  powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.1-rc.1
   ```
 - Pushing a version bump to `main` automatically runs CI and uploads build artifacts.
-- Pushing a tag matching `v*` (e.g. `v0.1.0-rc.1` or `v0.1.0`) automatically builds release binaries (**Windows x64 portable**, **Windows x64 AVX2/v3**, **Linux x64**), generates SHA-256 checksums, and publishes a **GitHub Pre-release** (for `-rc`, `-alpha`, `-beta`) or **GitHub Release**.
+- Pushing a tag matching `v*` (e.g. `v0.2.1-rc.1` or `v0.2.1`) automatically builds release binaries (**Windows x64 portable**, **Windows x64 AVX2/v3**, **Linux x64**), generates SHA-256 checksums, and publishes a **GitHub Pre-release** (for `-rc`, `-alpha`, `-beta`) or **GitHub Release**.
 
 ## Living Documentation
 

@@ -27,6 +27,7 @@ Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.
 | 2026-12-19 | `0.2.0-m1-gen11` | NNUE `SHNN` v1 `gen11_c768.nnue` (`20.28M` pure RL) | `2418143` | 1171 | 2065023 | **`-16.9%` nodes** vs `gen9_p26` (`2,910,193`), `+68.6 Elo` (`LOS 99.98%`) |
 | 2026-12-19 | `0.2.0-m3-gen12` | NNUE `SHNN` v2 `gen12_v2.nnue` (`20.28M` pure RL) | `2247195` | 1268 | 1772235 | `-22.8%` nodes vs `gen9_p26`, maar overfit (`-115.2 Elo` vs `gen11_c768` → parked per `[L13]`) |
 | 2026-12-19 | **`0.2.0` GA** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | **1151** | **`2100906`** | Standalone GA audit (`69/69` tests incl. `lichess`, `0` warnings, `-16.9%` nodes vs `0.1.0`) |
+| 2026-12-20 | **`0.2.1` (M6)** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | **2102** | **1150401** | M6 audit (`[L09]` WDL + `[L14]` `HumanGM` blitz recovery): exact zero-regressie `Objective` node-signature (`69` base + `12` `lichess` + `62` `scalar-nnue` groen, `0` warnings) |
 
 *(Historische 6-FEN `bench 7 1` vóór audit-opschoning: `156565` nodes in `90 ms`, `1739611 nps`.)*
 

@@ -134,3 +134,19 @@
   - Lazy SMP `4T vs 1T` (`40g @ 3+0.03`, `Hash=64`): **`+214.9 ± 87.2 Elo` (`77.50%`, `LOS 100.00%`)**
   - Schone `bench 9 1`: **`2,418,143` nodes (`-16.9%`), `1,151 ms`, `2.101M NPS`**
   - `HumanGM` (`MultiPV=3`) vs `Objective` (`200g @ 5+0.05`): `-79.5 ± 42.2 Elo` (geregistreerd als `0.2.1`/`0.3.0` follow-up per `[L14]`).
+
+## `0.2.1` — Post-`0.2.0` M5/M6 WDL Recalibration (`[L09]`), `HumanGM` Blitz Recovery (`[L14]`) & `0.3.0 → v1.0` Prep
+- **M5 Reliability, Hygiene & `bug-hunter` L2 Deepening:**
+  - Fixed `play_single_game` terminal-opening retry in `src/bin/datagen.rs`, updated `toml` (`0.8 -> 1.2`) while keeping `native-tls = "=0.2.14"` pinned, scrubbed stale `0.1.0`/`gen9_p26` refs, refreshed `release/SHA256SUMS.txt`, and deepened `bug-hunter` domains `01`, `03`, `08` to `L2`.
+- **`[L09]` `gen11_c768` Empirical WDL Calibration (`src/human.rs`):**
+  - Generated `500` distinct `depth=9` `gen11_c768` self-play games (`59,739` positions) + `100` `5+0.05` games (`11,801` `depth >= 9` positions) = **`71,540` `depth >= 9` samples across `600` games**.
+  - On the `58,089` `ply < 140 & |cp| <= 1000` subset (filtering extreme >70-move endgame repetition grinds), logistic MLE improved `Binned-RMSE` from **`0.12537`** (`gen9_p26` `a=200.0, b=105.0`, `NLL=0.914964`) to **`0.03438`** (`a=261.60, b=199.10`, `NLL=0.823046`), rounded cleanly to **`(a = 262.0, b = 199.0)`** (`0 cp -> 211/578/211`, `262 cp -> 500/434/66`, `400 cp -> 667/298/35`).
+  - Re-anchored `compute_human_wdl` to `(a_anchor = 262.0, b_anchor = 210.0)` with `.clamp(35.0, 265.0)` and `.clamp(185.0, 380.0)`.
+- **`[L14]` `HumanGM` Blitz Recovery (`src/human.rs`):**
+  - Tightened `adjust_limits` blitz thresholds when `!broadcast_json` (`scramble_clock < 200 ms -> MultiPV = 1`, `fast_clock < 750 ms -> MultiPV = 2`), added `< 8`-ply `Balanced` GM swap guard, tightened `volatility_cp` (`>= 26`, `depth >= 9`) and `opp_only_move_gap` (`+70`, `>= 105`) selectivity, and capped fast (`< 250k` nodes) blitz `probe_move_risk` budgets at `2,000` nodes.
+  - Preserved `HumanMode = false && BroadcastJson = false` zero-extra-probe invariant (`bench 9 1` = exact **`2,418,143` nodes**) and `BroadcastJson = true` (`MultiPV >= 3`) `SHAMATA_JSON 2.0` telemetry.
+  - Validated via `fastchess` (`5+0.05`, `openings.epd`, `TelemetryLog=<empty>`, `Hash=16`, `Threads=1`, `400` games): **`+10.43 ± 23.73 Elo`** (`+123 =166 -111`, `51.50%`, `LOS 80.60%`, `nElo +14.99`, `Ptnml [10,46,81,48,15]`), recovering from `-79.5 ± 42.2 Elo`.
+- **`05-human-and-wdl` Tests, `0.3.0 → v1.0` Prep & Quality Gates:**
+  - Added regression tests (`wdl_monotonicity_and_human_clamp_invariants`, `blitz_adjust_limits_and_objective_zero_extra_probe_invariant`, `UCI_Elo 800..3000`, `±MATE_THRESHOLD`) in `src/human.rs` and promoted `05-human-and-wdl` to `L2` in `hunt-memory.json`.
+  - Updated `Docs/CONCEPT.md` & `Docs/ROADMAP.md` with concrete `0.3.0` (`SHNN` v2 `50M–100M+` RL + Search Wave 4) and `v1.0` (`AVX-512`/`VNNI`, `L2` NNUE, SPSA, GUI `v2.0`) exit criteria; verified `SHNN` v2 unit tests (`3/3` release) and `tools/train_gpu.py` (`py_compile` + `--help`).
+  - Final M6 Gate: `tools/dev.ps1 -Action audit` (`69/69` tests, `bench 9 1` = `2,418,143` nodes), `cargo clippy --all-targets --features lichess -- -D warnings`, `cargo test --release --features lichess --bin shamata_lichess` (`12/12`), `cargo test --release --features scalar-nnue --lib` (`62/62`) all passed with `0` warnings.

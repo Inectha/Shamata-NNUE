@@ -3,6 +3,15 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [0.2.1] - 2026-12-20
+
+### WDL Calibration, `HumanGM` Blitz Recovery & Reliability
+- **`gen11_c768` Empirical WDL Recalibration (`src/human.rs`):** Recalibrated `compute_objective_wdl` from `gen9_p26` `(a=200.0, b=105.0)` to `(a=262.0, b=199.0)` on `58,089` `ply < 140` (`71,540` total) `depth >= 9` self-play samples (binned RMSE `0.1254 -> 0.0344`) and re-anchored `compute_human_wdl` to `(262.0, 210.0)` with strict monotonicity and clamp invariants.
+- **`HumanGM` Blitz Recovery (`src/human.rs`):** Tightened blitz `adjust_limits` thresholds (`<200 ms` -> `MultiPV=1`, `<750 ms` -> `MultiPV=2` when `!broadcast_json`), added `<8`-ply `Balanced` GM swap guard, tightened `volatility_cp`/`opp_only_move_gap` selectivity, and capped fast blitz `probe_move_risk` budgets at `2,000` nodes while keeping `HumanMode=false && BroadcastJson=false` zero-extra-probe parity (`bench 9 1` = `2,418,143` nodes).
+  - Validated via `fastchess` (`5+0.05`, `openings.epd`, `400` games): **`+10.43 ± 23.73 Elo`** (`+123 =166 -111`, `51.50%`, `LOS 80.60%`) vs `Objective` (recovered from `-79.5 ± 42.2 Elo`).
+- **`datagen.rs` & Bug-Hunter Hardening:** Fixed `play_single_game` terminal-opening retry in `src/bin/datagen.rs`, and added regression tests for en-passant pins, Zobrist/polyglot parity, 50-move/3-fold/underpromotion checks, Lazy SMP `4T` `stop`/`ucinewgame`/`Hash` resize stress, `HumanGM` bounds, and corrupt/empty JSONL exporter cases (`81/81` tests across default + `lichess`).
+- **Dependencies & Docs Hygiene:** Updated `toml` (`0.8 -> 1.2`) while keeping `native-tls = "=0.2.14"` pinned for `windows-gnu` builds, scrubbed stale `0.1.0`/`gen9_p26` refs, updated `Docs/ROADMAP.md` & `Docs/CONCEPT.md` for `0.3.0 -> v1.0`, and refreshed `release/SHA256SUMS.txt` with verified `0.1.0`, `0.2.0`, and `0.2.1` binary hashes (`x86-64-v2` `shamata.exe` bundled into `Shamata`).
+
 ## [0.2.0] - 2026-12-19
 
 ### Stronger Embedded Net (`gen11_c768.nnue`) & `SHNN` v2 Runtime Readiness

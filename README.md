@@ -99,6 +99,7 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | `0.1.0-fase4` | `gen9_p26.nnue` (AVX2) | `2,910,193` | `1,383` | `2,104,261` | `corr16k` + `lmr1024` + NNUE WDL |
 | **`0.1.0` (GA)** | **`<embedded>` `gen9_p26.nnue` (AVX2)** | **`2,910,193`** | **`1,320`** | **`2,204,691`** | **Standalone release binary (`release/shamata-0.1.0.exe`)** |
 | **`0.2.0` (GA)** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,418,143`** | **`1,151`** | **`2,100,906`** | **`-16.9%` nodes vs `0.1.0`, `69/69` tests** |
+| **`0.2.1`** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,418,143`** | **`2,090`** | **`1,157,006`** | **Zero `Objective` node regression, `81/81` tests (default + `lichess`)** |
 
 ---
 
@@ -199,10 +200,10 @@ Use the included helper script:
 
 ```powershell
 # Create a Release Candidate bump (updates Cargo.toml, verifies Cargo.lock, commits & tags)
-powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.1.0-rc.2
+powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.1-rc.1
 
 # Or promote to a stable release and push immediately
-powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.1.0 -Push
+powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.1 -Push
 ```
 
 ---

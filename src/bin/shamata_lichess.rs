@@ -3635,4 +3635,63 @@ mod tests {
         assert_eq!(vs_bot.time_pressure, 0);
         assert_eq!(vs_bot.sparring_focus, "Normal");
     }
+
+    #[test]
+    fn bot_config_sanitize_explicit_missing_path_and_cloud_tb_all_repeat_fallback() {
+        // 1. Extreme BotConfig fields clamp cleanly
+        let mut cfg = BotConfig {
+            threads: 0,
+            hash_mb: 99_999,
+            move_overhead_ms: 1,
+            time_pressure: 255,
+            elo: 4000,
+            cloud_tablebase_max_pieces: 12,
+            cloud_tablebase_timeout_ms: 5,
+            auto_challenge_time_controls: Vec::new(),
+            lichess_url: "https://lichess.org///".to_string(),
+            token: "  tok_123  ".to_string(),
+            ..Default::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.threads, 1);
+        assert_eq!(cfg.hash_mb, 4096);
+        assert_eq!(cfg.move_overhead_ms, 20);
+        assert_eq!(cfg.time_pressure, 100);
+        assert_eq!(cfg.elo, 3000);
+        assert_eq!(cfg.cloud_tablebase_max_pieces, 7);
+        assert_eq!(cfg.cloud_tablebase_timeout_ms, 150);
+        assert_eq!(cfg.auto_challenge_time_controls, vec!["180+2".to_string()]);
+        assert_eq!(cfg.lichess_url, "https://lichess.org");
+        assert_eq!(cfg.token, "tok_123");
+
+        // 2. Explicit nonexistent config file fails cleanly instead of panicking
+        let missing = Path::new("nonexistent_lichess_test_config_xyz.toml");
+        assert!(load_bot_config(Some(missing)).is_err());
+
+        // 3. Cloud TB returns None when moves list is empty or when all winning TB moves repeat history
+        let mut board = Board::from_fen("k7/8/2K5/3Q4/8/8/8/8 w - - 4 40").unwrap();
+        let d5d6 = board.parse_uci_move("d5d6").unwrap();
+        let u = board.make_move(d5d6).unwrap();
+        let rep_hash = board.hash;
+        board.unmake_move(d5d6, u);
+        board.history.push(rep_hash);
+
+        let empty_payload: CloudTbResponse =
+            serde_json::from_str(r#"{"category":"win","wdl":2,"dtz":3,"moves":[]}"#).unwrap();
+        assert!(select_cloud_tb_move(&mut board, &empty_payload).is_none());
+
+        let all_repeat_payload: CloudTbResponse = serde_json::from_str(
+            r#"{
+                "category": "win",
+                "wdl": 2,
+                "dtz": 3,
+                "moves": [
+                    { "uci": "invalid_uci", "category": "loss", "wdl": -2, "dtz": -4, "zeroing": false, "checkmate": false },
+                    { "uci": "d5d6", "category": "loss", "wdl": -2, "dtz": -4, "zeroing": false, "checkmate": false }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(select_cloud_tb_move(&mut board, &all_repeat_payload).is_none());
+    }
 }

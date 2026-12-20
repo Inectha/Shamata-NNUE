@@ -69,8 +69,8 @@ impl HumanConfig {
             return limits;
         }
 
-        let fast_clock = limits.soft_time_ms.is_some_and(|s| s < 600);
-        let scramble_clock = limits.soft_time_ms.is_some_and(|s| s < 150);
+        let fast_clock = limits.soft_time_ms.is_some_and(|s| s < 750);
+        let scramble_clock = limits.soft_time_ms.is_some_and(|s| s < 200);
         let min_mpv = if self.limit_strength && self.elo < 1800 {
             6
         } else if (self.limit_strength && self.elo < 2200) || self.time_pressure >= 40 {
@@ -116,8 +116,8 @@ pub fn compute_objective_wdl(cp: i32) -> (u16, u16, u16) {
     if cp < -MATE_THRESHOLD {
         return (0, 0, 1000);
     }
-    let a = 200.0; // centipawn offset for 50% win threshold calibrated on gen9_p26 NNUE (EVAL_SCALE=400)
-    let b = 105.0; // logistic spread calibrated on 323k+ depth>=9 gen9_p26 game outcomes
+    let a = 262.0; // centipawn offset for 50% win threshold calibrated on gen11_c768 NNUE (EVAL_SCALE=400)
+    let b = 199.0; // logistic spread calibrated on 58,089 ply<140 (71,540 total) depth>=9 gen11_c768 samples (RMSE=0.0344)
     let x = cp as f64;
     let w = 1000.0 / (1.0 + ((a - x) / b).exp());
     let l = 1000.0 / (1.0 + ((a + x) / b).exp());
@@ -140,9 +140,9 @@ pub fn compute_human_wdl(cp: i32, sharpness: i32, elo: i32, time_pressure: i32) 
     let tp = time_pressure.clamp(0, 100) as f64;
     let elo_gap = (2750 - elo.clamp(800, 3000)).max(0) as f64;
 
-    // Shrink draw offset `a` as volatility / human error probability grows (anchored to NNUE scale)
-    let a = (200.0 - sharp * 1.0 - tp * 0.55 - elo_gap * 0.055).clamp(25.0, 205.0);
-    let b = (115.0 + sharp * 0.70 + tp * 0.40 + elo_gap * 0.035).clamp(95.0, 280.0);
+    // Shrink draw offset `a` and widen spread `b` as volatility / human error probability grows (anchored to gen11_c768 scale)
+    let a = (262.0 - sharp * 1.30 - tp * 0.70 - elo_gap * 0.070).clamp(35.0, 265.0);
+    let b = (210.0 + sharp * 0.75 + tp * 0.45 + elo_gap * 0.045).clamp(185.0, 380.0);
     let x = cp as f64;
 
     let w = 1000.0 / (1.0 + ((a - x) / b).exp());
@@ -294,10 +294,13 @@ pub fn decide_human_move(
 
     let top_obj_cp = result.pv_lines[0].score;
     let top_depth = result.pv_lines[0].depth;
+    let allow_balanced_gm_swap =
+        result.depth >= 8 || config.style != "Balanced" || config.sparring_focus != "Normal";
     let gm_tiebreak_active = !full_gm_strength
         || config.broadcast_json
         || live_update
-        || (result.pv_lines.len() >= 2
+        || (allow_balanced_gm_swap
+            && result.pv_lines.len() >= 2
             && result.pv_lines[1].depth >= top_depth
             && top_obj_cp.abs() <= MATE_THRESHOLD
             && (top_obj_cp - result.pv_lines[1].score) <= GM_MAX_DROP_CP);
@@ -341,6 +344,8 @@ pub fn decide_human_move(
         let base_cap = result.depth.max(3);
         let (opp_probe_depth, own_probe_depth, probe_node_budget) = if live_update {
             (base_cap.min(6), base_cap.min(5), 4_000u64)
+        } else if full_gm_strength && !config.broadcast_json && result.nodes < 250_000 {
+            (base_cap.min(5), base_cap.min(5), 2_000u64)
         } else if full_gm_strength && !config.broadcast_json {
             (base_cap.min(6), base_cap.min(5), 3_500u64)
         } else if config.time_pressure >= 65 || distant_non_broadcast {
@@ -772,6 +777,10 @@ pub fn select_move(
         if obj_best.objective_cp.abs() > MATE_THRESHOLD {
             return obj_best.mv;
         }
+        // In fast blitz scrambles (< 8 ply), avoid noisy tie-break swaps on Balanced GM mode
+        if obj_best.depth < 8 && config.style == "Balanced" && config.sparring_focus == "Normal" {
+            return obj_best.mv;
+        }
 
         // Reports are already sorted by practical_cp descending; find the highest practical
         // alternative within the strict <= 12 cp GM band (`GM_MAX_DROP_CP`) that has a clear practical justification.
@@ -798,10 +807,11 @@ pub fn select_move(
 
             let healthier_robustness = obj_best.fragility_score >= alt.fragility_score + 15
                 || obj_best.own_only_move_gap >= alt.own_only_move_gap + 65
-                || (obj_best.volatility_cp >= alt.volatility_cp + 16
-                    && obj_best.volatility_cp >= 22);
-            let keeps_stronger_pressure = alt.opp_only_move_gap >= obj_best.opp_only_move_gap + 55
-                && alt.opp_only_move_gap >= 90
+                || (obj_best.depth >= 9
+                    && obj_best.volatility_cp >= alt.volatility_cp + 18
+                    && obj_best.volatility_cp >= 26);
+            let keeps_stronger_pressure = alt.opp_only_move_gap >= obj_best.opp_only_move_gap + 70
+                && alt.opp_only_move_gap >= 105
                 && alt.fragility_score <= obj_best.fragility_score + 10;
             let clean_winning_conversion = obj_best.objective_cp >= 200
                 && (alt.risk_score + 12 <= obj_best.risk_score
@@ -1266,42 +1276,85 @@ mod tests {
         let w0 = compute_objective_wdl(0);
         assert_eq!(w0.0, w0.2);
         assert!(
-            (680..=780).contains(&w0.1),
-            "0 cp draw out of range: {w0:?}"
+            (540..=620).contains(&w0.1),
+            "0 cp draw out of range for gen11_c768: {w0:?}"
         );
 
-        let w75 = compute_objective_wdl(75);
+        let w100 = compute_objective_wdl(100);
         assert!(
-            (200..=280).contains(&w75.0),
-            "75 cp win out of range: {w75:?}"
+            (280..=340).contains(&w100.0),
+            "100 cp win out of range: {w100:?}"
         );
         assert!(
-            (640..=740).contains(&w75.1),
-            "75 cp draw out of range: {w75:?}"
-        );
-
-        let w150 = compute_objective_wdl(150);
-        assert!(
-            (350..=450).contains(&w150.0),
-            "150 cp win out of range: {w150:?}"
-        );
-        assert!(
-            (520..=620).contains(&w150.1),
-            "150 cp draw out of range: {w150:?}"
+            (520..=590).contains(&w100.1),
+            "100 cp draw out of range: {w100:?}"
         );
 
         let w200 = compute_objective_wdl(200);
         assert!(
-            (460..=540).contains(&w200.0),
-            "200 cp win threshold out of range: {w200:?}"
+            (390..=460).contains(&w200.0),
+            "200 cp win out of range: {w200:?}"
+        );
+        assert!(
+            (450..=520).contains(&w200.1),
+            "200 cp draw out of range: {w200:?}"
         );
 
-        let w300 = compute_objective_wdl(300);
-        assert!(w300.0 >= 660, "300 cp win too low: {w300:?}");
-        assert!(w300.2 <= 20, "300 cp loss too high: {w300:?}");
+        let w262 = compute_objective_wdl(262);
+        assert!(
+            (485..=515).contains(&w262.0),
+            "262 cp (50% win anchor) out of range: {w262:?}"
+        );
+
+        let w400 = compute_objective_wdl(400);
+        assert!(w400.0 >= 640, "400 cp win too low: {w400:?}");
+        assert!(w400.2 <= 45, "400 cp loss too high: {w400:?}");
 
         assert_eq!(compute_objective_wdl(MATE_THRESHOLD + 1), (1000, 0, 0));
         assert_eq!(compute_objective_wdl(-MATE_THRESHOLD - 1), (0, 0, 1000));
+    }
+
+    #[test]
+    fn wdl_monotonicity_and_human_clamp_invariants() {
+        let mut prev_obj = compute_objective_wdl(-1500);
+        for cp in (-1495..=1500).step_by(5) {
+            let cur = compute_objective_wdl(cp);
+            assert_eq!(cur.0 + cur.1 + cur.2, 1000);
+            assert!(
+                cur.0 >= prev_obj.0,
+                "obj win must be monotonic at {cp}: {prev_obj:?} -> {cur:?}"
+            );
+            assert!(
+                cur.2 <= prev_obj.2,
+                "obj loss must be monotonic at {cp}: {prev_obj:?} -> {cur:?}"
+            );
+            prev_obj = cur;
+        }
+
+        // Sweep human WDL clamp extremes across Elo 800..3000, sharpness 0..100, time_pressure 0..100
+        for &elo in &[500, 800, 1500, 2200, 2750, 3200] {
+            for &sharp in &[0, 50, 100, 150] {
+                for &tp in &[0, 40, 100, 150] {
+                    let mut prev_h = compute_human_wdl(-1500, sharp, elo, tp);
+                    assert_eq!(prev_h.0 + prev_h.1 + prev_h.2, 1000);
+                    for cp in (-1450..=1500).step_by(50) {
+                        let cur = compute_human_wdl(cp, sharp, elo, tp);
+                        assert_eq!(cur.0 + cur.1 + cur.2, 1000);
+                        assert!(cur.0 >= prev_h.0);
+                        assert!(cur.2 <= prev_h.2);
+                        prev_h = cur;
+                    }
+                    assert_eq!(
+                        compute_human_wdl(MATE_THRESHOLD + 1, sharp, elo, tp),
+                        (1000, 0, 0)
+                    );
+                    assert_eq!(
+                        compute_human_wdl(-MATE_THRESHOLD - 1, sharp, elo, tp),
+                        (0, 0, 1000)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1730,5 +1783,177 @@ mod tests {
         let low_lim = low_cfg.adjust_limits(SearchLimits::default());
         assert!(low_lim.multi_pv >= 6);
         assert!(low_lim.max_depth >= 4);
+
+        // Full Elo 800..3000 + HumanMode depth & MultiPV contract
+        for elo in [800, 1200, 1700, 2000, 2300, 2550, 2800, 3000] {
+            let cfg = HumanConfig {
+                human_mode: true,
+                limit_strength: true,
+                elo,
+                ..Default::default()
+            };
+            let lim = cfg.adjust_limits(SearchLimits {
+                max_depth: 60,
+                ..Default::default()
+            });
+            assert!(lim.multi_pv >= 2);
+            assert!(lim.max_depth <= 60);
+        }
+    }
+
+    #[test]
+    fn blitz_adjust_limits_and_objective_zero_extra_probe_invariant() {
+        // 1. Objective (HumanMode=false && BroadcastJson=false) must leave limits untouched & not want studio telemetry
+        let obj_cfg = HumanConfig::default();
+        assert!(!obj_cfg.is_active());
+        assert!(!obj_cfg.wants_studio_telemetry());
+        let raw = SearchLimits {
+            max_depth: 60,
+            soft_time_ms: Some(180),
+            hard_time_ms: Some(360),
+            multi_pv: 1,
+            ..Default::default()
+        };
+        let adj_obj = obj_cfg.adjust_limits(raw.clone());
+        assert_eq!(adj_obj.multi_pv, 1);
+        assert_eq!(adj_obj.soft_time_ms, Some(180));
+        assert_eq!(adj_obj.max_depth, 60);
+
+        // 2. HumanGM scramble clock (<200ms) drops MultiPV to 1 when !BroadcastJson
+        let hgm_cfg = HumanConfig {
+            human_mode: true,
+            ..Default::default()
+        };
+        let adj_scramble = hgm_cfg.adjust_limits(raw);
+        assert_eq!(adj_scramble.multi_pv, 1);
+
+        // 3. HumanGM fast clock (200..749ms) uses MultiPV=2 when !BroadcastJson
+        let adj_fast = hgm_cfg.adjust_limits(SearchLimits {
+            soft_time_ms: Some(350),
+            multi_pv: 1,
+            ..Default::default()
+        });
+        assert_eq!(adj_fast.multi_pv, 2);
+
+        // 4. BroadcastJson=true always guarantees MultiPV>=3 even on scramble clocks
+        let hgm_bcast = HumanConfig {
+            human_mode: true,
+            broadcast_json: true,
+            ..Default::default()
+        };
+        let adj_bcast = hgm_bcast.adjust_limits(SearchLimits {
+            soft_time_ms: Some(100),
+            multi_pv: 1,
+            ..Default::default()
+        });
+        assert_eq!(adj_bcast.multi_pv, 3);
+
+        // 5. Balanced HumanGM never swaps on shallow <8 ply blitz search, nor on +-MATE_THRESHOLD
+        let mv1 = Move::new(12, 28, Move::FLAG_DOUBLE_PAWN);
+        let mv2 = Move::new(11, 27, Move::FLAG_DOUBLE_PAWN);
+        let shallow_top = CandidateReport {
+            mv: mv1,
+            depth: 7,
+            objective_cp: 40,
+            practical_cp: 15,
+            risk_score: 70,
+            fragility_score: 60,
+            volatility_cp: 30,
+            depth_jump_cp: 10,
+            own_only_move_gap: 180,
+            opp_only_move_gap: 10,
+            tension_cp: 80,
+            style_cp: 0,
+            root_nodes: 5_000,
+            trades_queen: false,
+            is_computer_move: true,
+            reason: "Fragile".to_string(),
+        };
+        let shallow_alt = CandidateReport {
+            mv: mv2,
+            depth: 7,
+            objective_cp: 35,
+            practical_cp: 40,
+            risk_score: 10,
+            fragility_score: 5,
+            volatility_cp: 2,
+            depth_jump_cp: 5,
+            own_only_move_gap: 10,
+            opp_only_move_gap: 140,
+            tension_cp: 15,
+            style_cp: 0,
+            root_nodes: 4_000,
+            trades_queen: false,
+            is_computer_move: false,
+            reason: "Solid".to_string(),
+        };
+        assert_eq!(
+            select_move(&[shallow_alt, shallow_top], mv1, &hgm_cfg, 42, false),
+            mv1
+        );
+
+        // 6. probe_move_risk handles extreme +-MATE_THRESHOLD evaluations safely without panic
+        let mut mate_board =
+            Board::from_fen("r1bqkb1r/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 2 4")
+                .unwrap();
+        let tt = TranspositionTable::new(4);
+        let stop = Arc::new(AtomicBool::new(false));
+        let nodes = Arc::new(AtomicU64::new(0));
+        let mate_mv = mate_board.parse_uci_move("h5f7").unwrap();
+        let mut mem = SearchMemory::new();
+        let net = active_network();
+        let (tension, opp_gap, own_gap, gives_check, trades_q) = probe_move_risk(
+            &mut mate_board,
+            mate_mv,
+            &tt,
+            &stop,
+            &nodes,
+            5,
+            5,
+            2_000,
+            &mut mem,
+            &net,
+        );
+        assert!(gives_check);
+        assert!(!trades_q);
+        assert!(tension >= 0 && opp_gap >= 0 && own_gap >= 0);
+
+        let mate_res = SearchResult {
+            best_move: mate_mv,
+            score: MATE_THRESHOLD + 50,
+            depth: 6,
+            nodes: 1_000,
+            pv_lines: vec![crate::search::PvLine {
+                mv: mate_mv,
+                score: MATE_THRESHOLD + 50,
+                depth: 6,
+                pv: vec![mate_mv],
+            }],
+            shallow_scores: vec![(mate_mv, MATE_THRESHOLD + 50)],
+            root_nodes: vec![(mate_mv, 1_000)],
+            depth_scores: vec![(mate_mv, vec![MATE_THRESHOLD + 50; 6])],
+            tb_hit: false,
+            move_budget_ms: 150,
+            ponder_hit: false,
+        };
+        let dec = decide_human_move(&mut mate_board, &mate_res, &tt, &hgm_cfg, false);
+        assert_eq!(dec.chosen_move, mate_mv);
+        assert_eq!(dec.obj_wdl, (1000, 0, 0));
+        assert_eq!(dec.human_wdl, (1000, 0, 0));
+
+        let neg_mate_res = SearchResult {
+            score: -MATE_THRESHOLD - 50,
+            pv_lines: vec![crate::search::PvLine {
+                mv: mate_mv,
+                score: -MATE_THRESHOLD - 50,
+                depth: 6,
+                pv: vec![mate_mv],
+            }],
+            ..mate_res
+        };
+        let neg_dec = decide_human_move(&mut mate_board, &neg_mate_res, &tt, &hgm_cfg, false);
+        assert_eq!(neg_dec.chosen_move, mate_mv);
+        assert_eq!(neg_dec.obj_wdl, (0, 0, 1000));
+        assert_eq!(neg_dec.human_wdl, (0, 0, 1000));
     }
 }

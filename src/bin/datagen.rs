@@ -444,6 +444,64 @@ fn parse_epd_or_fen_line(line: &str) -> Option<Board> {
     Board::from_fen(&normalized).ok()
 }
 
+const MAX_OPENING_SAMPLE_ATTEMPTS: usize = 16;
+
+fn sample_playable_start_board<F>(
+    rng: &mut SplitMix64,
+    mut sample_fn: F,
+    random_plies: usize,
+) -> Board
+where
+    F: FnMut(&mut SplitMix64) -> Board,
+{
+    for _ in 0..MAX_OPENING_SAMPLE_ATTEMPTS {
+        let mut board = sample_fn(rng);
+        let mut valid = true;
+        for _ in 0..random_plies {
+            let legal = generate_legal_moves(&mut board);
+            if legal.is_empty() {
+                valid = false;
+                break;
+            }
+            let mv = legal[rng.range(legal.len())];
+            if board.make_move(mv).is_none() {
+                valid = false;
+                break;
+            }
+        }
+        if valid
+            && !generate_legal_moves(&mut board).is_empty()
+            && !board.is_insufficient_material()
+            && board.halfmove < 100
+        {
+            return board;
+        }
+    }
+
+    // Fallback: startpos with `random_plies` random moves (retrying if a rare mate occurs)
+    for _ in 0..MAX_OPENING_SAMPLE_ATTEMPTS {
+        let mut board = Board::startpos();
+        let mut valid = true;
+        for _ in 0..random_plies {
+            let legal = generate_legal_moves(&mut board);
+            if legal.is_empty() {
+                valid = false;
+                break;
+            }
+            let mv = legal[rng.range(legal.len())];
+            if board.make_move(mv).is_none() {
+                valid = false;
+                break;
+            }
+        }
+        if valid && !generate_legal_moves(&mut board).is_empty() {
+            return board;
+        }
+    }
+
+    Board::startpos()
+}
+
 fn play_single_game(
     rng: &mut SplitMix64,
     opening: &OpeningSource,
@@ -451,18 +509,8 @@ fn play_single_game(
     backend: &mut EngineBackend<'_, '_>,
     random_plies: usize,
 ) -> (Vec<RecordedPos>, u8) {
-    let mut board = opening.sample_board(rng, book_file);
-
-    // Apply random opening plies to ensure rich positional diversity
-    for _ in 0..random_plies {
-        let legal = generate_legal_moves(&mut board);
-        if legal.is_empty() {
-            board = opening.sample_board(rng, book_file);
-            break;
-        }
-        let mv = legal[rng.range(legal.len())];
-        let _ = board.make_move(mv);
-    }
+    let mut board =
+        sample_playable_start_board(rng, |r| opening.sample_board(r, book_file), random_plies);
 
     let mut samples: Vec<RecordedPos> = Vec::with_capacity(96);
     let mut win_streak_white = 0u32;
@@ -1214,5 +1262,40 @@ mod tests {
         assert_eq!(b.side, Color::Black);
         assert!(parse_epd_or_fen_line("# comment").is_none());
         assert!(parse_epd_or_fen_line("   ").is_none());
+    }
+
+    #[test]
+    fn sample_playable_start_board_retries_terminal_openings_and_applies_random_plies() {
+        init_attacks();
+        let mut rng = SplitMix64(0xDEAD_BEEF_1234_5678);
+
+        // 1. All-terminal opening source (Fool's Mate) falls back to startpos WITH random_plies applied
+        let fools_mate = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
+        let mut b1 =
+            sample_playable_start_board(&mut rng, |_| Board::from_fen(fools_mate).unwrap(), 4);
+        assert!(!generate_legal_moves(&mut b1).is_empty());
+        assert_eq!(b1.history.len(), 5);
+        assert_eq!(b1.fullmove, 3);
+
+        // 2. Terminal/1-move-to-stalemate opening followed by a valid opening retries cleanly
+        let stalemate = "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1";
+        let sicilian = "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2";
+        let mut calls = 0usize;
+        let mut b2 = sample_playable_start_board(
+            &mut rng,
+            |_| {
+                calls += 1;
+                if calls <= 3 {
+                    Board::from_fen(stalemate).unwrap()
+                } else {
+                    Board::from_fen(sicilian).unwrap()
+                }
+            },
+            3,
+        );
+        assert_eq!(calls, 4);
+        assert!(!generate_legal_moves(&mut b2).is_empty());
+        assert_eq!(b2.history.len(), 4);
+        assert_eq!(b2.side, Color::Black);
     }
 }
