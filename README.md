@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/shamata-nnue-logo.jpg" alt="Shamata NNUE Logo" width="220" />
+  <img src="assets/shamata-nnue-logo.png" alt="Shamata NNUE Logo" width="160" />
 </p>
 
 <h1 align="center">Shamata NNUE</h1>
