@@ -1,4 +1,4 @@
-# Shamata NNUE — Concept-, Architectuur- & Visiedocument (`v0.3.0 → v1.0`)
+# Shamata NNUE — Concept-, Architectuur- & Visiedocument (`v1.0.0`)
 
 > **Doel van dit document:** Dit document legt het volledige concept, de architectuur, de trainingspijplijn, het `SHAMATA_JSON`-contract en de ontwerpprincipes van **Shamata NNUE** uitputtend vast. Het fungeert als **kompas en bewaker** naast het zustercharter van de GUI ([SHAMATA_CONCEPT.md](../../Shamata/SHAMATA_CONCEPT.md)) zodat engine, netwerktraining en Studio-werkbank één samenhangend geheel vormen.
 
@@ -81,9 +81,9 @@ flowchart TB
 | `src/board.rs`, `src/movegen.rs`, `src/see.rs` | 64-bit bitboards + mailbox, FEN-parsing/export, incrementele Zobrist-hash en spelfase (`phase`), stack-gealloceerde `MoveList`, getrapte `MovePicker`, `perft`-gevalideerde legale zetgeneratie en Static Exchange Evaluation (`see_ge`). |
 | `src/nnue/mod.rs` | NNUE-contract (`ARCH_ID = 1`, `768 -> 512` dual-perspective, `QA = 255`, `QB = 64`, `OUT_WEIGHT_MAX = 127`, `EVAL_SCALE = 400`), `Chess768` feature-indexering, thread-veilige `Arc<NnueNetwork>` opslag (`ACTIVE_NETWORK`), en unit-test suites. |
 | `src/nnue/network.rs` | 64-byte aligned `NnueWeights` (direct op de heap gealloceerd via `alloc_zeroed` -> `Box`), `"SHNN"` v1/v2 binaire parser & validator, embedded `nets/gen13_v2.nnue` (`"gen13-v2-58m"`, `14,181,968` B vanaf `0.3.0`), monotone `net_id` voor Finny-invalidatie, en deterministische bootstrap-generator. |
-| `src/nnue/v2.rs` | `SHNN` v2 (`ARCH_ID = 2`, `HalfKAv2-hm` 9.216 features, `HL = 768`, `8` output-buckets, perspective-split lazy Finny-tables), gereed en geïsoleerd voor `0.3.0`. |
+| `src/nnue/v2.rs`, `src/nnue/v3.rs` | `SHNN` v2 (`ARCH_ID = 2`, `HalfKAv2-hm` 9.216 features, `HL = 768`, `8` output-buckets, SoA lazy Finny-tables — embedded `gen13_v2.nnue` in `v1.0.0`) en `SHNN` v3 (`ARCH_ID = 3`, `L2(768→16→1)` + root-only `WDL(3)`/`Sharpness(1)` heads, getransponeerd `[8][192][64]` + `NNZ_LUT` + paired-`i16` AVX2 kernel, klaar voor `150M–250M+`). |
 | `src/nnue/accumulator.rs` | 64-byte aligned dual-perspective `Accumulator`, compacte `DirtyPiece`-delta's (`None`, `Add1Sub1`, `Add1Sub2`, `Add2Sub2`) en zero-allocation `AccumulatorStack` (`ACC_STACK_SIZE = 128`). |
-| `src/nnue/simd.rs` | Overflow-veilige `(x * w) * x` `SCReLU` forward-pass in scalar referentie én 4x-unrolled `AVX2` (`_mm256_mullo_epi16` + `_mm256_madd_epi16` + `i64` reductie), plus gefuseerde `DirtyPiece` accumulator-kernels. |
+| `src/nnue/simd.rs` | Multi-arch overflow-veilige `(x * w) * x` `SCReLU` forward-pass (`Scalar`, `SSE4.1`, `AVX2`, `AVX-512BW` opt-in, `ARM64 NEON`) via gecachete `OnceLock<SimdTier>` runtime dispatch, plus gefuseerde `DirtyPiece` accumulator-kernels. |
 | `src/eval.rs` | Standalone `eval::evaluate(&Board)` via `nnue::evaluate_board_full` voor `human.rs` en diagnostics, plus `TEMPO = 15`. |
 | `src/tt.rs` | Lock-free 4-slot 64-byte cache-line Transposition Table met `AtomicU64` XOR-verificatie en `MATE_SCORE = 29_000` / `MATE_THRESHOLD = 28_000`. |
 | `src/search.rs` | PVS-zoekkern, **MultiPV 2.0**, Lazy SMP `SearchPool` met warm `SearchMemory`, herbruikbare `Searcher` met `pin_nnue`, Dual Correction History (`CORR_SIZE = 16_384`), pruning/extensies/LMR en `check_limits`. |

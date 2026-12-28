@@ -115,6 +115,24 @@ impl TranspositionTable {
     }
 
     #[inline(always)]
+    pub fn prefetch(&self, key: u64) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        unsafe {
+            #[cfg(target_arch = "x86")]
+            use std::arch::x86::{_mm_prefetch, _MM_HINT_T0};
+            #[cfg(target_arch = "x86_64")]
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            let idx = (key as usize) & self.mask;
+            let ptr = self.buckets.as_ptr().add(idx) as *const i8;
+            _mm_prefetch(ptr, _MM_HINT_T0);
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            let _ = key;
+        }
+    }
+
+    #[inline(always)]
     pub fn probe(&self, key: u64) -> Option<TtEntry> {
         let idx = (key as usize) & self.mask;
         let bucket = &self.buckets[idx];

@@ -3,6 +3,31 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [1.0.0] - 2026-12-28
+
+### CCRL Maturity, Multi-Arch SIMD, `SHNN v3` Runtime, Out-of-Sample SPSA & Multi-OS Release Matrix
+- **Multi-Architecture SIMD & Hot-Path Performance (`src/nnue/simd.rs`, `src/nnue/v2.rs`, `src/tt.rs`, `src/attacks.rs`, `src/uci.rs`):**
+  - Added cached `OnceLock<SimdTier>` runtime dispatch with bit-identical **`SSE4.1`**, **`AVX2`**, **`AVX-512BW`** (opt-in `--features avx512`), **`ARM64 NEON`**, and **`Scalar`** kernels.
+  - Added `TranspositionTable::prefetch` (`_MM_HINT_T0`), `AccumulatorStackV2` SoA split (`vals` + compact `meta`), batched `FinnyEntry::refresh_xor` (`[0u16; 64]`), flat heap-allocated `MagicTables`, and `MoveOverhead` (`default 30 ms`, `0..=5000`, `"Move Overhead"` alias) with sudden-death `min_floor = usable.clamp(2, 15)`.
+  - Median-of-3 `bench 9 1` on `gen13_v2`: **`1,808,993`–`1,878,105 nps`** (`+6.9%` vs `0.5.0` `1,692,234 nps`, exact `0` node drift).
+- **`SHNN v3` Runtime, Transposed `NNZ_LUT` AVX2 Kernel & `100M+` Streaming Trainer (`src/nnue/v3.rs`, `src/nnue/network.rs`, `tools/train_gpu.py`, `Docs/NNUE_SPEC.md` §9):**
+  - Added `SHNN v3` (`ARCH_ID = 3`, `14,282,128 B`): `HalfKAv2-hm` + residual `L2(768→16→1)` + root-only `WDL(3)` & `Sharpness(1)` auxiliary heads (strictly excluded from search hot paths).
+  - Implemented cache-line aligned transposed `[8][192][64]` `AlignedL2WeightsT` + branchless `NNZ_LUT` + paired-`i16` `4×` unrolled `forward_v3_avx2` (`1,431k → 1,603k nps` on `smoke_v3`, **`1,632k nps`** on `gen14_v3`).
+  - Upgraded `tools/train_gpu.py` with `--arch v3`, `--streaming` `np.memmap` superbatch loader + async prefetch (`96.46M` smoke-tested), `--freeze-base`, `--grad-accum`, `.pt` resume (incl. `best_val_brier`), `--eval-file` `hard_lichess.epd` probe, and `<out>.nnue.manifest.json`.
+  - Generated `C:\ShamataData\gen14\gen14_frc_s1.bin` (`25,000` games, `1,713,171` fresh `0.5.0` pure-RL positions, `28.1%` Chess960) bringing the unique pure-RL corpus to **`60,081,079`** positions. Two-stage `gen14_v3.nnue` scored `-61.43 ± 27.71 Elo` std (`400g`) and `-56.07 ± 57.08 Elo` FRC (`100g`) → honestly **not promoted** per `[L12]`/`[L13]`; **`nets/gen13_v2.nnue` remains `<embedded>`** while full `SHNN v3` runtime + trainer ships ready for `150M–250M+` training.
+- **Opt-In Zero-Cost SPSA Tuning & Human Feature-Freeze (`src/search.rs`, `src/uci.rs`, `tools/spsa_tune.py`):**
+  - Added `--features spsa` exposing 8 atomic UCI tuning parameters (`const` zero-cost when disabled) and paired-opening `tools/spsa_tune.py`.
+  - Ran `30`-iter SPSA (`960g @ 1+0.01`) on disjoint `spsa_train.epd` (`1.316M` openings), tightening NNUE pruning (`RFP 80→55, Imp 20→21, Razor 250→178, Futility 120→90, ProbCut 210→171, LMR 55/245/800 → 58/254/839`, **`-15.7%` nodes**: `1,966,376 → 1,656,929`).
+  - Triple out-of-sample sweep on disjoint `spsa_oos.epd` (`0%` overlap): **`200g` `2+0.02` `+31.35 ± 37.50 Elo` (`LOS 95.10%`)**, **`100g` `10+0.1` `+6.95 ± 50.39 Elo`**, **`16g` `60+0.6` `+65.92 ± 116.56 Elo` (`LOS 88.15%`)** — all 8 constants kept!
+  - Verified **Human Feature-Freeze** (`200g @ 5+0.05` `HumanGM` vs `Objective`: `-8.69 ± 36.97 Elo`, `0` crashes/timeouts/illegal).
+- **Multi-OS Release Matrix, Supply-Chain Provenance & Product Hub:**
+  - Updated `Cargo.toml` (`1.0.0`, `GPL-3.0-only`, repo/homepage/keywords/categories), `CITATION.cff` (`1.0.0`), `deny.toml` (`cargo-deny` v2), `.gitattributes`, `nets/LICENSE-NNUE.md`, `nets/gen13_v2.nnue.{sha256,manifest.json}`, `tools/verify_or_fetch_net.{ps1,sh}` (no Git LFS), `Docs/ORIGINALITY.md`, `docs/index.html`, and `shamata eval --eval-file <path> [FEN]`.
+  - Upgraded `.github/workflows/ci.yml` & `.github/workflows/release.yml` to an **8-target matrix** (`Windows-x64-{v2,avx2,avx512}`, `Linux-x64-{v2,avx2,avx512}`, `Linux-arm64-neon`, `macOS-arm64-neon`) with AVX-512 host guard, SPDX `sbom.spdx.json`, `SHA256SUMS.txt`, provenance attestation, and guarded `repository_dispatch`.
+- **CCRL/CEGT Repeating `40`-Move Precheck & `shamata-bug-hunter` L3 Audit:**
+  - `40g` std `tc=40/15` vs `0.5.0`: **`+98.07 ± 79.77 Elo` (`+16 =19 -5`, `LOS 99.53%`, `0` forfeits/illegal/crashes)**.
+  - `20g` FRC `tc=40/15` vs `0.5.0`: **`+126.97 ± 85.04 Elo` (`+7 =13 -0`, `LOS 99.95%`, `0` forfeits/illegal/crashes)**.
+  - Fixed all L3 audit findings: `P0` signed `i32` overflow in `forward_sse41_n` / `forward_neon_n` (with all-`±127` tests), `P1` Windows `.sh` CRLF + `.gitattributes` & `shamata eval --eval-file`, `P2` `FinnyEntry::refresh_xor` `[0u16; 64]`, `l2_biases` `|b| <= 1e9`, `ponderhit` sudden-death clamp, `train_gpu.py` manifest/git/tiny-shard/resume fixes, `release.yml` `pwsh` AVX-512 guard, `deny.toml` v2, `CITATION.cff` URL, `evaluate_v3_heads` `p_loss` clamp, and debug-test `i8` overflow.
+
 ## [0.5.0] - 2026-12-28
 
 ### Chess Psychology, Styled Repertoires & Full `UCI_Chess960` (Freestyle Chess)

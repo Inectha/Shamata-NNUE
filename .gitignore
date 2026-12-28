@@ -18,6 +18,9 @@ config.json
 !nets/gen9_p26.nnue
 !nets/gen11_c768.nnue
 !nets/gen13_v2.nnue
+!nets/gen13_v2.nnue.sha256
+!nets/gen13_v2.nnue.manifest.json
+!nets/LICENSE-NNUE.md
 *.bullet
 *.bin
 

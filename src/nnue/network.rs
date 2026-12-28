@@ -19,6 +19,10 @@ use super::v2::{
     NnueWeightsV2, V2_ARCH_ID, V2_EXPECTED_FILE_SIZE, V2_FORMAT_VERSION, V2_HL, V2_INPUT_FEATURES,
     V2_OUTPUT_BUCKETS,
 };
+use super::v3::{
+    NnueWeightsV3, V3_ARCH_ID, V3_EXPECTED_FILE_SIZE, V3_FORMAT_VERSION, V3_L2_EVAL_MAX,
+    V3_L2_HIDDEN, V3_L2_INPUT, V3_L2_WEIGHT_MAX,
+};
 use super::{
     simd, Accumulator, ARCH_ID, EVAL_SCALE, EXPECTED_FILE_SIZE, FORMAT_VERSION, HEADER_SIZE, HL,
     INPUT_FEATURES, MAGIC, OUTPUT_BUCKETS, OUT_WEIGHT_MAX, QA, QB,
@@ -60,6 +64,7 @@ impl NnueWeights {
 pub enum NnueWeightsKind {
     V1(Box<NnueWeights>),
     V2(Box<NnueWeightsV2>),
+    V3(Box<NnueWeightsV3>),
 }
 
 pub struct NnueNetwork {
@@ -192,6 +197,9 @@ impl NnueNetwork {
         let version = read_u32_le(bytes, 4);
         if version == V2_FORMAT_VERSION {
             return Self::from_bytes_v2(bytes);
+        }
+        if version == V3_FORMAT_VERSION {
+            return Self::from_bytes_v3(bytes);
         }
         if version != FORMAT_VERSION {
             return Err(NnueError::UnsupportedVersion(version));
@@ -409,11 +417,192 @@ impl NnueNetwork {
         }))
     }
 
+    /// Parses and validates a `"SHNN"` v3 binary buffer (`HalfKAv2-hm` + `L2(16)` + heads, `14,282,128` B).
+    pub fn from_bytes_v3(bytes: &[u8]) -> Result<Arc<Self>, NnueError> {
+        if bytes.len() < HEADER_SIZE {
+            return Err(NnueError::FileTooSmall {
+                actual: bytes.len(),
+                min: HEADER_SIZE,
+            });
+        }
+        let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if magic != MAGIC {
+            return Err(NnueError::InvalidMagic(magic));
+        }
+        let version = read_u32_le(bytes, 4);
+        if version != V3_FORMAT_VERSION {
+            return Err(NnueError::UnsupportedVersion(version));
+        }
+        let arch_id = read_u32_le(bytes, 8);
+        if arch_id != V3_ARCH_ID {
+            return Err(NnueError::UnsupportedArch(arch_id));
+        }
+        let input_features = read_u32_le(bytes, 12);
+        let hl_size = read_u32_le(bytes, 16);
+        let output_buckets = read_u32_le(bytes, 20);
+        if input_features != V2_INPUT_FEATURES as u32
+            || hl_size != V2_HL as u32
+            || output_buckets != V2_OUTPUT_BUCKETS as u32
+        {
+            return Err(NnueError::DimensionMismatch {
+                input_features,
+                hl_size,
+                output_buckets,
+            });
+        }
+        let qa = read_u16_le(bytes, 24);
+        let qb = read_u16_le(bytes, 26);
+        let eval_scale = read_u32_le(bytes, 28);
+        if qa != QA as u16 || qb != QB as u16 || eval_scale != EVAL_SCALE as u32 {
+            return Err(NnueError::QuantizationMismatch { qa, qb, eval_scale });
+        }
+        if bytes.len() != V3_EXPECTED_FILE_SIZE {
+            return Err(NnueError::SizeMismatch {
+                actual: bytes.len(),
+                expected: V3_EXPECTED_FILE_SIZE,
+            });
+        }
+
+        let raw_name = &bytes[32..64];
+        let end = raw_name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(raw_name.len());
+        let parsed_name = String::from_utf8_lossy(&raw_name[..end]).trim().to_string();
+        let name = if parsed_name.is_empty() {
+            "unnamed-shnn-v3".to_string()
+        } else {
+            parsed_name
+        };
+
+        let mut w3 = NnueWeightsV3::new_zeroed_box();
+        let mut cursor = HEADER_SIZE;
+
+        for row in w3.base.feature_weights.iter_mut() {
+            for val in row.iter_mut() {
+                *val = read_i16_le(bytes, cursor);
+                cursor += 2;
+            }
+        }
+        for val in w3.base.feature_biases.iter_mut() {
+            *val = read_i16_le(bytes, cursor);
+            cursor += 2;
+        }
+        for b in 0..V2_OUTPUT_BUCKETS {
+            for (idx, val) in w3.base.output_stm[b].iter_mut().enumerate() {
+                let w = read_i16_le(bytes, cursor);
+                cursor += 2;
+                if !(-OUT_WEIGHT_MAX..=OUT_WEIGHT_MAX).contains(&w) {
+                    return Err(NnueError::OutputWeightOutOfRange {
+                        index: b * (2 * V2_HL) + idx,
+                        value: w,
+                    });
+                }
+                *val = w;
+            }
+            for (idx, val) in w3.base.output_ntm[b].iter_mut().enumerate() {
+                let w = read_i16_le(bytes, cursor);
+                cursor += 2;
+                if !(-OUT_WEIGHT_MAX..=OUT_WEIGHT_MAX).contains(&w) {
+                    return Err(NnueError::OutputWeightOutOfRange {
+                        index: b * (2 * V2_HL) + V2_HL + idx,
+                        value: w,
+                    });
+                }
+                *val = w;
+            }
+        }
+        for val in w3.base.output_biases.iter_mut() {
+            *val = read_i16_le(bytes, cursor);
+            cursor += 2;
+        }
+
+        // L2 weights (`i8` clamped to [-64, 64] for guaranteed non-saturating `maddubs_epi16`)
+        for (b, bucket_w) in w3.l2_weights.iter_mut().enumerate() {
+            for (k, row_w) in bucket_w.iter_mut().enumerate() {
+                for (j, slot) in row_w.iter_mut().enumerate() {
+                    let w = bytes[cursor] as i8;
+                    cursor += 1;
+                    if !(-V3_L2_WEIGHT_MAX..=V3_L2_WEIGHT_MAX).contains(&w) {
+                        return Err(NnueError::OutputWeightOutOfRange {
+                            index: 100_000 + b * V3_L2_HIDDEN * V3_L2_INPUT + k * V3_L2_INPUT + j,
+                            value: w as i16,
+                        });
+                    }
+                    *slot = w;
+                }
+            }
+        }
+        for (b, row_b) in w3.l2_biases.iter_mut().enumerate() {
+            for (k, slot) in row_b.iter_mut().enumerate() {
+                let bias = i32::from_le_bytes([
+                    bytes[cursor],
+                    bytes[cursor + 1],
+                    bytes[cursor + 2],
+                    bytes[cursor + 3],
+                ]);
+                cursor += 4;
+                if bias.unsigned_abs() > 1_000_000_000 {
+                    return Err(NnueError::OutputWeightOutOfRange {
+                        index: 150_000 + b * V3_L2_HIDDEN + k,
+                        value: bias.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                    });
+                }
+                *slot = bias;
+            }
+        }
+        for (b, row_ew) in w3.l2_eval_weights.iter_mut().enumerate() {
+            for (k, slot) in row_ew.iter_mut().enumerate() {
+                let w = read_i16_le(bytes, cursor);
+                cursor += 2;
+                if !(-V3_L2_EVAL_MAX..=V3_L2_EVAL_MAX).contains(&w) {
+                    return Err(NnueError::OutputWeightOutOfRange {
+                        index: 200_000 + b * V3_L2_HIDDEN + k,
+                        value: w,
+                    });
+                }
+                *slot = w;
+            }
+        }
+        for bucket_wdl in w3.wdl_weights.iter_mut() {
+            for class_w in bucket_wdl.iter_mut() {
+                for slot in class_w.iter_mut() {
+                    *slot = read_i16_le(bytes, cursor);
+                    cursor += 2;
+                }
+            }
+        }
+        for bucket_wb in w3.wdl_biases.iter_mut() {
+            for slot in bucket_wb.iter_mut() {
+                *slot = read_i16_le(bytes, cursor);
+                cursor += 2;
+            }
+        }
+        for row_sw in w3.sharpness_weights.iter_mut() {
+            for slot in row_sw.iter_mut() {
+                *slot = read_i16_le(bytes, cursor);
+                cursor += 2;
+            }
+        }
+        for slot in w3.sharpness_biases.iter_mut() {
+            *slot = read_i16_le(bytes, cursor);
+            cursor += 2;
+        }
+        debug_assert_eq!(cursor, V3_EXPECTED_FILE_SIZE);
+        w3.sync_transposed();
+
+        Ok(Arc::new(Self {
+            net_id: next_net_id(),
+            name,
+            weights: NnueWeightsKind::V3(w3),
+        }))
+    }
+
     #[inline(always)]
     pub fn as_v1(&self) -> &NnueWeights {
         match &self.weights {
             NnueWeightsKind::V1(w) => w,
-            NnueWeightsKind::V2(_) => panic!("NnueNetwork::as_v1 called on SHNN v2 network"),
+            _ => panic!("NnueNetwork::as_v1 called on non-V1 network"),
         }
     }
 
@@ -421,7 +610,7 @@ impl NnueNetwork {
     pub fn try_as_v1(&self) -> Option<&NnueWeights> {
         match &self.weights {
             NnueWeightsKind::V1(w) => Some(w),
-            NnueWeightsKind::V2(_) => None,
+            _ => None,
         }
     }
 
@@ -429,13 +618,27 @@ impl NnueNetwork {
     pub fn as_v2(&self) -> Option<&NnueWeightsV2> {
         match &self.weights {
             NnueWeightsKind::V2(w) => Some(w),
+            NnueWeightsKind::V3(w) => Some(&w.base),
             NnueWeightsKind::V1(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_v3(&self) -> Option<&NnueWeightsV3> {
+        match &self.weights {
+            NnueWeightsKind::V3(w) => Some(w),
+            _ => None,
         }
     }
 
     #[inline(always)]
     pub fn is_v2(&self) -> bool {
         matches!(self.weights, NnueWeightsKind::V2(_))
+    }
+
+    #[inline(always)]
+    pub fn is_v3(&self) -> bool {
+        matches!(self.weights, NnueWeightsKind::V3(_))
     }
 
     /// Evaluates a materialized dual-perspective `Accumulator` using the fastest SIMD backend.

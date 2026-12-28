@@ -227,3 +227,17 @@ Alle binary training-shards geproduceerd door `datagen` (`src/bin/datagen.rs`) g
 
 - **Invariante:** `std::mem::size_of::<BulletRecord>() == 32`. Bestaande v1/v2 `SHNN`-trainers blijven volledig achterwaarts compatibel omdat `extra[0..3]` geen invloed heeft op de 29-byte kernvelden.
 
+---
+
+## 9. `SHNN` v3 (`ARCH_ID = 3`: Residual `L2` + Root-Only `WDL` & `Sharpness` Heads, `v1.0`)
+- **Bestandsgrootte:** exact `64 + 14_282_064 = 14_282_128` bytes (`version = 3`, `arch_id = 3`, `input_features = 9216`, `hl_size = 768`, `output_buckets = 8`, `QA = 255`, `QB = 64`, `EVAL_SCALE = 400`).
+- **Payload na `SHNN` v2 kern (`14,181,904 B`):**
+  1. `l2_weights`: `[i8; 8 * 16 * 768]` (`98,304 B`, elke waarde gevalideerd in `[-64, 64]`).
+  2. `l2_biases`: `[i32; 8 * 16]` (`512 B`).
+  3. `l2_eval_weights`: `[i16; 8 * 16]` (`256 B`, elke waarde gevalideerd in `[-127, 127]`).
+  4. `wdl_weights`: `[i16; 8 * 3 * 16]` (`768 B`) + `wdl_biases`: `[i16; 8 * 3]` (`48 B`).
+  5. `sharpness_weights`: `[i16; 8 * 16]` (`256 B`) + `sharpness_biases`: `[i16; 8]` (`16 B`).
+- **Search-invariante:** Pairwise-activatie `p[i] = ((clamp(lo, 0, 255) * clamp(hi, 0, 255)) >> 9) as u8` (`0..=127`) geeft bij `maddubs_epi16` maximaal `127 * 64 * 2 = 16,256 <= 32,767` (geen `i16`-saturatie mogelijk). AVX2 gebruikt `_mm256_permute4x64_epi64(..., 0xD8)` zodat `p[0..768]` bit-identiek in volgorde is met `Scalar`/`SSE4.1`/`NEON`.
+- **Root-only auxiliary heads:** `wdl_weights` en `sharpness_weights` worden met `stop-gradient` (`act.detach()`) getraind en **nooit** in `search.rs` geëvalueerd.
+
+

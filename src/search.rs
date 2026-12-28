@@ -143,16 +143,165 @@ impl Default for CorrHist {
 
 const PIECE_VALUES: [i32; 6] = [100, 320, 330, 500, 900, 10_000];
 
+const RFP_MULT_DEFAULT: i32 = 55;
+const RFP_IMP_DEFAULT: i32 = 21;
+const RAZOR_MULT_DEFAULT: i32 = 178;
+const FUTILITY_MULT_DEFAULT: i32 = 90;
+const PROBCUT_MARGIN_DEFAULT: i32 = 171;
+const LMR_BASE100_DEFAULT: i32 = 58;
+const LMR_DIV100_DEFAULT: i32 = 254;
+const HIST_LMR_DIV100_DEFAULT: i32 = 839;
+
+#[cfg(any(not(feature = "spsa"), test))]
 static LMR_TABLE: OnceLock<[[i32; 64]; 64]> = OnceLock::new();
 const LMR_SCALE: i32 = 1024;
 
+#[cfg(feature = "spsa")]
+mod spsa_params {
+    use super::*;
+    use std::sync::atomic::AtomicI32;
+
+    pub static RFP_MULT: AtomicI32 = AtomicI32::new(RFP_MULT_DEFAULT);
+    pub static RFP_IMP: AtomicI32 = AtomicI32::new(RFP_IMP_DEFAULT);
+    pub static RAZOR_MULT: AtomicI32 = AtomicI32::new(RAZOR_MULT_DEFAULT);
+    pub static FUTILITY_MULT: AtomicI32 = AtomicI32::new(FUTILITY_MULT_DEFAULT);
+    pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(PROBCUT_MARGIN_DEFAULT);
+    pub static LMR_BASE100: AtomicI32 = AtomicI32::new(LMR_BASE100_DEFAULT);
+    pub static LMR_DIV100: AtomicI32 = AtomicI32::new(LMR_DIV100_DEFAULT);
+    pub static HIST_LMR_DIV100: AtomicI32 = AtomicI32::new(HIST_LMR_DIV100_DEFAULT);
+
+    static LMR_ATOMIC: OnceLock<Box<[[AtomicI32; 64]; 64]>> = OnceLock::new();
+
+    pub fn lmr_atomic() -> &'static [[AtomicI32; 64]; 64] {
+        LMR_ATOMIC.get_or_init(|| {
+            let tbl = Box::new(std::array::from_fn(|_| {
+                std::array::from_fn(|_| AtomicI32::new(0))
+            }));
+            refresh_lmr_into(&tbl);
+            tbl
+        })
+    }
+
+    pub fn refresh_lmr_into(tbl: &[[AtomicI32; 64]; 64]) {
+        let base = LMR_BASE100.load(Ordering::Relaxed) as f64 / 100.0;
+        let div = (LMR_DIV100.load(Ordering::Relaxed) as f64 / 100.0).max(0.5);
+        for (d, row) in tbl.iter().enumerate().skip(1) {
+            for (m, cell) in row.iter().enumerate().skip(1) {
+                let r = base + ((d as f64).ln() * (m as f64).ln()) / div;
+                cell.store((r * (LMR_SCALE as f64)).round() as i32, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn set_param(name: &str, value: i32) -> bool {
+        match name {
+            "SpsaRfpMult" => RFP_MULT.store(value.clamp(40, 110), Ordering::Relaxed),
+            "SpsaRfpImp" => RFP_IMP.store(value.clamp(5, 40), Ordering::Relaxed),
+            "SpsaRazorMult" => RAZOR_MULT.store(value.clamp(120, 330), Ordering::Relaxed),
+            "SpsaFutilityMult" => FUTILITY_MULT.store(value.clamp(60, 160), Ordering::Relaxed),
+            "SpsaProbcutMargin" => PROBCUT_MARGIN.store(value.clamp(120, 270), Ordering::Relaxed),
+            "SpsaLmrBase" => {
+                LMR_BASE100.store(value.clamp(35, 80), Ordering::Relaxed);
+                refresh_lmr_into(lmr_atomic());
+            }
+            "SpsaLmrDiv" => {
+                LMR_DIV100.store(value.clamp(190, 310), Ordering::Relaxed);
+                refresh_lmr_into(lmr_atomic());
+            }
+            "SpsaHistLmrDiv" => HIST_LMR_DIV100.store(value.clamp(500, 1200), Ordering::Relaxed),
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[cfg(feature = "spsa")]
+pub fn set_spsa_param(name: &str, value: i32) -> bool {
+    spsa_params::set_param(name, value)
+}
+
+#[inline(always)]
+fn rfp_mult() -> i32 {
+    #[cfg(feature = "spsa")]
+    {
+        spsa_params::RFP_MULT.load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "spsa"))]
+    {
+        RFP_MULT_DEFAULT
+    }
+}
+
+#[inline(always)]
+fn rfp_imp() -> i32 {
+    #[cfg(feature = "spsa")]
+    {
+        spsa_params::RFP_IMP.load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "spsa"))]
+    {
+        RFP_IMP_DEFAULT
+    }
+}
+
+#[inline(always)]
+fn razor_mult() -> i32 {
+    #[cfg(feature = "spsa")]
+    {
+        spsa_params::RAZOR_MULT.load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "spsa"))]
+    {
+        RAZOR_MULT_DEFAULT
+    }
+}
+
+#[inline(always)]
+fn futility_mult() -> i32 {
+    #[cfg(feature = "spsa")]
+    {
+        spsa_params::FUTILITY_MULT.load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "spsa"))]
+    {
+        FUTILITY_MULT_DEFAULT
+    }
+}
+
+#[inline(always)]
+fn probcut_margin() -> i32 {
+    #[cfg(feature = "spsa")]
+    {
+        spsa_params::PROBCUT_MARGIN.load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "spsa"))]
+    {
+        PROBCUT_MARGIN_DEFAULT
+    }
+}
+
+#[inline(always)]
+fn hist_lmr_div100() -> i32 {
+    #[cfg(feature = "spsa")]
+    {
+        spsa_params::HIST_LMR_DIV100.load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "spsa"))]
+    {
+        HIST_LMR_DIV100_DEFAULT
+    }
+}
+
+#[cfg(any(not(feature = "spsa"), test))]
 #[inline(always)]
 fn lmr_table() -> &'static [[i32; 64]; 64] {
     LMR_TABLE.get_or_init(|| {
         let mut table = [[0i32; 64]; 64];
+        let base = (LMR_BASE100_DEFAULT as f64) / 100.0;
+        let div = (LMR_DIV100_DEFAULT as f64) / 100.0;
         for (d, row) in table.iter_mut().enumerate().skip(1) {
             for (m, cell) in row.iter_mut().enumerate().skip(1) {
-                let r = 0.55 + ((d as f64).ln() * (m as f64).ln()) / 2.45;
+                let r = base + ((d as f64).ln() * (m as f64).ln()) / div;
                 *cell = (r * (LMR_SCALE as f64)).round() as i32;
             }
         }
@@ -165,7 +314,14 @@ fn lmr_table() -> &'static [[i32; 64]; 64] {
 fn lmr_base(depth: u8, move_num: usize) -> i32 {
     let d = (depth as usize).min(63);
     let m = move_num.min(63);
-    lmr_table()[d][m]
+    #[cfg(feature = "spsa")]
+    {
+        spsa_params::lmr_atomic()[d][m].load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "spsa"))]
+    {
+        lmr_table()[d][m]
+    }
 }
 
 /// Direct checking destination masks per piece type `[Pawn..Queen]` against the opponent king.
@@ -1723,14 +1879,15 @@ impl<'a> Searcher<'a> {
                 (bit(self.move_stack[ply - 1].to_sq()) & ext_kz) != 0
             };
             if !prev_invaded_king && depth <= 7 && beta.abs() < MATE_THRESHOLD {
-                let rfp_margin = 80 * (depth as i32) - if improving { 20 } else { 0 };
+                let rfp_margin =
+                    rfp_mult() * (depth as i32) - if improving { rfp_imp() } else { 0 };
                 if static_eval - rfp_margin >= beta {
                     return static_eval;
                 }
             }
 
             // Razoring (depth <= 2; qply = 0 so quiet/capture checkmates after sacrifices are never pruned)
-            if depth <= 2 && static_eval + 250 * (depth as i32) <= alpha {
+            if depth <= 2 && static_eval + razor_mult() * (depth as i32) <= alpha {
                 let q = self.qsearch(board, alpha, beta, ply, 0);
                 if q <= alpha {
                     return q;
@@ -1748,6 +1905,7 @@ impl<'a> Searcher<'a> {
                     .saturating_sub(1 + r)
                     .max(if depth >= 4 { 1 } else { 0 });
                 let (prev_ep, prev_hash) = board.make_null_move();
+                self.tt.prefetch(board.hash);
                 self.mem.as_mut().nnue_stack.record_null_move(ply + 1);
                 self.move_stack[ply] = Move::NONE;
                 self.piece_stack[ply] = 255;
@@ -1791,11 +1949,12 @@ impl<'a> Searcher<'a> {
             }
 
             // SEE-Filtered ProbCut: fast shallow tactical cutoff on winning captures (depth >= 6)
+            let pc_margin = probcut_margin();
             if depth >= 6
                 && beta.abs() < MATE_THRESHOLD
-                && !(tt_flag != 0 && tt_depth >= depth - 3 && tt_score_val < beta + 210)
+                && !(tt_flag != 0 && tt_depth >= depth - 3 && tt_score_val < beta + pc_margin)
             {
-                let pc_beta = (beta + 210).min(MATE_THRESHOLD - 1);
+                let pc_beta = (beta + pc_margin).min(MATE_THRESHOLD - 1);
                 let pc_depth = depth - 4;
                 let see_thresh = (pc_beta - static_eval).max(1);
                 let mut pc_moves = MoveList::new();
@@ -1809,6 +1968,7 @@ impl<'a> Searcher<'a> {
                     let Some(undo) = board.make_move(mv) else {
                         continue;
                     };
+                    self.tt.prefetch(board.hash);
                     self.mem
                         .as_mut()
                         .nnue_stack
@@ -1859,7 +2019,7 @@ impl<'a> Searcher<'a> {
         let mut cap_count = 0usize;
 
         let lmp_limit = 3 + (depth as usize) * (depth as usize) / if improving { 1 } else { 2 };
-        let futility_base = static_eval + 120 * (depth as i32);
+        let futility_base = static_eval + futility_mult() * (depth as i32);
         let own_king_ring = KING_ATTACKS[board.king_square(board.side) as usize];
         let opp_king_ring = KING_ATTACKS[board.king_square(board.side.opposite()) as usize];
         let own_ext_kz = if side_idx_now == 0 {
@@ -2059,6 +2219,7 @@ impl<'a> Searcher<'a> {
             let Some(undo) = board.make_move(mv) else {
                 continue;
             };
+            self.tt.prefetch(board.hash);
             self.mem
                 .as_mut()
                 .nnue_stack
@@ -2137,7 +2298,7 @@ impl<'a> Searcher<'a> {
                     {
                         r += LMR_SCALE;
                     }
-                    r -= quiet_hist_total / 8;
+                    r -= (quiet_hist_total * 100) / hist_lmr_div100();
                     if is_root && self.limits.multi_pv > 1 {
                         r = (r - LMR_SCALE).min(LMR_SCALE);
                     }
@@ -2439,6 +2600,7 @@ impl<'a> Searcher<'a> {
             let Some(undo) = board.make_move(mv) else {
                 continue;
             };
+            self.tt.prefetch(board.hash);
             self.mem
                 .as_mut()
                 .nnue_stack
@@ -3318,5 +3480,28 @@ mod tests {
         assert_eq!(damp_rule50(-MATE_SCORE + 5, 100), -MATE_SCORE + 5);
         assert_eq!(damp_rule50(20_000, 100), 20_000);
         assert!(damp_rule50(400, 62) < 400 && damp_rule50(400, 62) > 300);
+    }
+
+    #[test]
+    fn spsa_default_matches_const_lmr_and_hist_div() {
+        let tbl = lmr_table();
+        for (d, row) in tbl.iter().enumerate().skip(1) {
+            for (m, &expected) in row.iter().enumerate().skip(1) {
+                assert_eq!(lmr_base(d as u8, m), expected);
+            }
+        }
+        for h in [-81_920i32, -16_384, -7, -1, 0, 1, 7, 16_384, 81_920] {
+            assert_eq!(
+                (h * 100) / hist_lmr_div100(),
+                (h * 100) / HIST_LMR_DIV100_DEFAULT
+            );
+        }
+        #[cfg(feature = "spsa")]
+        {
+            assert!(set_spsa_param("SpsaRfpMult", 95));
+            assert_eq!(rfp_mult(), 95);
+            assert!(set_spsa_param("SpsaRfpMult", RFP_MULT_DEFAULT));
+            assert!(!set_spsa_param("NoSuchParam", 1));
+        }
     }
 }

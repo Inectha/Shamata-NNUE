@@ -188,6 +188,11 @@ impl FinnyEntry {
             Piece::King,
         ];
 
+        let mut adds = [0u16; 64];
+        let mut subs = [0u16; 64];
+        let mut n_add = 0usize;
+        let mut n_sub = 0usize;
+
         for color in [Color::White, Color::Black] {
             let c_idx = color.index();
             let prev_color = self.by_color[c_idx];
@@ -200,20 +205,37 @@ impl FinnyEntry {
                 while added != 0 {
                     let sq = pop_lsb(&mut added);
                     let feat = v2_feature_index(perspective, bucket, mirror, color, piece, sq);
-                    simd::add_feature_inplace_n::<V2_HL>(
-                        &mut self.vals,
-                        &weights.feature_weights[feat],
-                    );
+                    adds[n_add] = feat as u16;
+                    n_add += 1;
                 }
                 while removed != 0 {
                     let sq = pop_lsb(&mut removed);
                     let feat = v2_feature_index(perspective, bucket, mirror, color, piece, sq);
-                    simd::sub_feature_inplace_n::<V2_HL>(
-                        &mut self.vals,
-                        &weights.feature_weights[feat],
-                    );
+                    subs[n_sub] = feat as u16;
+                    n_sub += 1;
                 }
             }
+        }
+
+        let paired = n_add.min(n_sub);
+        for i in 0..paired {
+            simd::add_sub_inplace_n::<V2_HL>(
+                &mut self.vals,
+                &weights.feature_weights[adds[i] as usize],
+                &weights.feature_weights[subs[i] as usize],
+            );
+        }
+        for &a_idx in &adds[paired..n_add] {
+            simd::add_feature_inplace_n::<V2_HL>(
+                &mut self.vals,
+                &weights.feature_weights[a_idx as usize],
+            );
+        }
+        for &s_idx in &subs[paired..n_sub] {
+            simd::sub_feature_inplace_n::<V2_HL>(
+                &mut self.vals,
+                &weights.feature_weights[s_idx as usize],
+            );
         }
 
         self.by_color[0] = board.occupied[0];
@@ -290,23 +312,25 @@ impl DirtyPerspV2 {
     }
 }
 
-#[repr(C, align(64))]
-struct EntryV2 {
-    vals: [[i16; V2_HL]; 2],
+#[derive(Clone, Copy)]
+struct EntryMetaV2 {
     bm: [(u8, bool); 2],
     dirty: [DirtyPerspV2; 2],
     computed: [bool; 2],
 }
 
 #[repr(C, align(64))]
-struct AlignedEntriesV2([EntryV2; ACC_STACK_SIZE]);
+struct AlignedValsV2([[[i16; V2_HL]; 2]; ACC_STACK_SIZE]);
 
 #[repr(C, align(64))]
 struct AlignedFinnyV2([[FinnyEntry; V2_KING_BUCKETS * 2]; 2]);
 
-/// Heap-allocated `SHNN` v2 lazy accumulator stack with perspective-split Finny-tables.
+/// Heap-allocated `SHNN` v2 SoA lazy accumulator stack with perspective-split Finny-tables.
+/// Splitting hot `meta` (~16 B/ply) from `vals` (3,072 B/ply) keeps `record_move` /
+/// `record_null_move` completely out of 3 KB accumulator cache lines on pruned nodes.
 pub struct AccumulatorStackV2 {
-    entries: Box<AlignedEntriesV2>,
+    vals: Box<AlignedValsV2>,
+    meta: Box<[EntryMetaV2; ACC_STACK_SIZE]>,
     finny: Box<AlignedFinnyV2>,
     finny_net_id: u64,
 }
@@ -319,13 +343,13 @@ impl Default for AccumulatorStackV2 {
 
 impl AccumulatorStackV2 {
     pub fn new() -> Self {
-        let entries_layout = Layout::new::<AlignedEntriesV2>();
+        let vals_layout = Layout::new::<AlignedValsV2>();
         let finny_layout = Layout::new::<AlignedFinnyV2>();
         // SAFETY: both structs are `#[repr(C, align(64))]` and valid when zero-initialized.
-        let mut entries = unsafe {
-            let ptr = alloc_zeroed(entries_layout) as *mut AlignedEntriesV2;
+        let vals = unsafe {
+            let ptr = alloc_zeroed(vals_layout) as *mut AlignedValsV2;
             if ptr.is_null() {
-                handle_alloc_error(entries_layout);
+                handle_alloc_error(vals_layout);
             }
             Box::from_raw(ptr)
         };
@@ -336,12 +360,16 @@ impl AccumulatorStackV2 {
             }
             Box::from_raw(ptr)
         };
-        for e in entries.0.iter_mut() {
-            e.dirty = [DirtyPerspV2::None; 2];
-            e.computed = [false; 2];
-        }
+        let meta = Box::new(
+            [EntryMetaV2 {
+                bm: [(0, false); 2],
+                dirty: [DirtyPerspV2::None; 2],
+                computed: [false; 2],
+            }; ACC_STACK_SIZE],
+        );
         Self {
-            entries,
+            vals,
+            meta,
             finny,
             finny_net_id: 0,
         }
@@ -359,17 +387,18 @@ impl AccumulatorStackV2 {
                 }
             }
         }
-        let root = &mut self.entries.0[0];
+        let root_vals = &mut self.vals.0[0];
+        let root_meta = &mut self.meta[0];
         for (p_idx, persp) in [Color::White, Color::Black].into_iter().enumerate() {
             let (bucket, mirror) = king_bucket_and_mirror(persp, king_sq(board, persp));
             let b_u8 = bucket as u8;
             let f_idx = bucket_mirror_index(b_u8, mirror);
             let f_entry = &mut self.finny.0[p_idx][f_idx];
             f_entry.refresh_xor(board, weights, persp, b_u8, mirror);
-            root.vals[p_idx] = f_entry.vals;
-            root.bm[p_idx] = (b_u8, mirror);
-            root.dirty[p_idx] = DirtyPerspV2::None;
-            root.computed[p_idx] = true;
+            root_vals[p_idx] = f_entry.vals;
+            root_meta.bm[p_idx] = (b_u8, mirror);
+            root_meta.dirty[p_idx] = DirtyPerspV2::None;
+            root_meta.computed[p_idx] = true;
         }
     }
 
@@ -378,7 +407,7 @@ impl AccumulatorStackV2 {
     #[inline]
     pub fn record_move(&mut self, next_ply: usize, board_after: &Board, mv: Move, undo: &UndoInfo) {
         debug_assert!(next_ply > 0 && next_ply < ACC_STACK_SIZE);
-        let prev_bm = self.entries.0[next_ply - 1].bm;
+        let prev_bm = self.meta[next_ply - 1].bm;
         let them = board_after.side;
         let us = them.opposite();
         let from = mv.from_sq();
@@ -459,21 +488,21 @@ impl AccumulatorStackV2 {
             };
         }
 
-        let entry = &mut self.entries.0[next_ply];
-        entry.bm = new_bm;
-        entry.dirty = dirty;
-        entry.computed = [false; 2];
+        let meta = &mut self.meta[next_ply];
+        meta.bm = new_bm;
+        meta.dirty = dirty;
+        meta.computed = [false; 2];
     }
 
     /// Lazily records a null-move at `next_ply` (king buckets unchanged).
     #[inline(always)]
     pub fn record_null_move(&mut self, next_ply: usize) {
         debug_assert!(next_ply > 0 && next_ply < ACC_STACK_SIZE);
-        let prev_bm = self.entries.0[next_ply - 1].bm;
-        let entry = &mut self.entries.0[next_ply];
-        entry.bm = prev_bm;
-        entry.dirty = [DirtyPerspV2::None; 2];
-        entry.computed = [false; 2];
+        let prev_bm = self.meta[next_ply - 1].bm;
+        let meta = &mut self.meta[next_ply];
+        meta.bm = prev_bm;
+        meta.dirty = [DirtyPerspV2::None; 2];
+        meta.computed = [false; 2];
     }
 
     #[inline]
@@ -485,13 +514,13 @@ impl AccumulatorStackV2 {
         board: &Board,
         weights: &NnueWeightsV2,
     ) {
-        if self.entries.0[ply].computed[p_idx] {
+        if self.meta[ply].computed[p_idx] {
             return;
         }
         let mut anc = ply;
         let mut needs_refresh = false;
-        while !self.entries.0[anc].computed[p_idx] {
-            if self.entries.0[anc].dirty[p_idx] == DirtyPerspV2::Refresh {
+        while !self.meta[anc].computed[p_idx] {
+            if self.meta[anc].dirty[p_idx] == DirtyPerspV2::Refresh {
                 needs_refresh = true;
                 break;
             }
@@ -500,39 +529,48 @@ impl AccumulatorStackV2 {
         }
 
         if needs_refresh {
-            let (b, m) = self.entries.0[ply].bm[p_idx];
+            let (b, m) = self.meta[ply].bm[p_idx];
             let f_idx = bucket_mirror_index(b, m);
             let f_entry = &mut self.finny.0[p_idx][f_idx];
             f_entry.refresh_xor(board, weights, persp, b, m);
-            let target = &mut self.entries.0[ply];
-            target.vals[p_idx] = f_entry.vals;
-            target.computed[p_idx] = true;
+            self.vals.0[ply][p_idx] = f_entry.vals;
+            self.meta[ply].computed[p_idx] = true;
             return;
         }
 
         let fw = &weights.feature_weights;
         while anc < ply {
-            let (left, right) = self.entries.0.split_at_mut(anc + 1);
-            let parent_vals = &left[anc].vals[p_idx];
-            let child = &mut right[0];
-            let dirty = child.dirty[p_idx];
-            dirty.apply(&mut child.vals[p_idx], parent_vals, fw);
-            child.computed[p_idx] = true;
+            let (left, right) = self.vals.0.split_at_mut(anc + 1);
+            let parent_vals = &left[anc][p_idx];
+            let child_vals = &mut right[0][p_idx];
+            let dirty = self.meta[anc + 1].dirty[p_idx];
+            dirty.apply(child_vals, parent_vals, fw);
+            self.meta[anc + 1].computed[p_idx] = true;
             anc += 1;
         }
+    }
+
+    /// Materializes both perspectives and returns a borrowed slice `[white_acc, black_acc]`.
+    #[inline]
+    pub fn materialize_both(
+        &mut self,
+        ply: usize,
+        board: &Board,
+        weights: &NnueWeightsV2,
+    ) -> &[[i16; V2_HL]; 2] {
+        self.materialize_perspective(ply, 0, Color::White, board, weights);
+        self.materialize_perspective(ply, 1, Color::Black, board, weights);
+        &self.vals.0[ply]
     }
 
     /// Materializes both perspectives (if needed) and runs the `SHNN` v2 `SCReLU` forward pass.
     #[inline]
     pub fn evaluate(&mut self, ply: usize, board: &Board, weights: &NnueWeightsV2) -> i32 {
-        self.materialize_perspective(ply, 0, Color::White, board, weights);
-        self.materialize_perspective(ply, 1, Color::Black, board, weights);
-
         let stm_idx = board.side.index();
         let ntm_idx = stm_idx ^ 1;
         let popcnt = board.all_occupied.count_ones();
         let out_b = output_bucket(popcnt);
-        let vals = &self.entries.0[ply].vals;
+        let vals = self.materialize_both(ply, board, weights);
         simd::forward_n::<V2_HL>(
             &vals[stm_idx],
             &vals[ntm_idx],
@@ -545,14 +583,11 @@ impl AccumulatorStackV2 {
     /// Evaluates using scalar reference pass (for parity tests).
     #[cfg(test)]
     pub fn evaluate_scalar(&mut self, ply: usize, board: &Board, weights: &NnueWeightsV2) -> i32 {
-        self.materialize_perspective(ply, 0, Color::White, board, weights);
-        self.materialize_perspective(ply, 1, Color::Black, board, weights);
-
         let stm_idx = board.side.index();
         let ntm_idx = stm_idx ^ 1;
         let popcnt = board.all_occupied.count_ones();
         let out_b = output_bucket(popcnt);
-        let vals = &self.entries.0[ply].vals;
+        let vals = self.materialize_both(ply, board, weights);
         simd::forward_scalar_n::<V2_HL>(
             &vals[stm_idx],
             &vals[ntm_idx],

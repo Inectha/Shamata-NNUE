@@ -24,6 +24,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Verify embedded NNUE checksum
+        shell: pwsh
+        run: .\tools\verify_or_fetch_net.ps1
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -35,20 +39,23 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
-      - name: Run clippy (default + lichess)
+      - name: Run clippy (default + lichess + avx512 + spsa)
         env:
           RUSTFLAGS: ""
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo clippy --all-targets --features lichess -- -D warnings
+          cargo clippy --all-targets --features avx512 -- -D warnings
+          cargo clippy --all-targets --features spsa -- -D warnings
 
-      - name: Run unit tests (default + lichess + scalar-nnue)
+      - name: Run unit tests (default + lichess + scalar-nnue + spsa)
         env:
           RUSTFLAGS: ""
         run: |
           cargo test --release
           cargo test --release --features lichess --bin shamata_lichess
           cargo test --release --features scalar-nnue --lib
+          cargo test --release --features spsa --lib
 
       - name: Build release binary (x86-64-v3 AVX2) & verify SHAMATA_JSON
         env:
@@ -61,21 +68,19 @@ jobs:
           $capLine = $out | Select-String "^info string Shamata Capabilities schema_version=2 "
           $jsonLine = $out | Where-Object { $_ -like "info string SHAMATA_JSON *" } | Select-Object -Last 1
           $bestMove = $out | Where-Object { $_ -like "bestmove *" } | Select-Object -Last 1
-          if (-not $capLine -or -not $jsonLine -or -not $bestMove) { throw "SHAMATA_JSON/Capabilities smoke check failed" }
+          if (-not $capLine -or ($capLine -notmatch "chess960=true") -or -not $jsonLine -or -not $bestMove) { throw "SHAMATA_JSON/Capabilities smoke check failed" }
           $p = $jsonLine.Substring("info string SHAMATA_JSON ".Length) | ConvertFrom-Json
           if ($p.schema_version -ne 2 -or $p.sharpness_tier -notin @("calm","balanced","sharp","critical") -or $null -eq $p.piece_eval -or $null -eq $p.headline -or $p.candidates.Count -lt 1 -or $null -eq $p.candidates[0].pv -or $p.candidates[0].risk_tier -notin @("solid","manageable","risky","tightrope")) {
             throw "SHAMATA_JSON v2 schema fields missing or invalid"
           }
           Write-Host "AVX2 + SHAMATA_JSON v2 verified ($bestMove)"
 
-      - name: Build release binary (x86-64 portable)
+      - name: Build release binary (x86-64-v2 SSE4.1) & verify bench
         env:
-          RUSTFLAGS: "-C target-cpu=x86-64"
-        run: cargo build --release --bin shamata
-
-      - name: Verify UCI handshake & run canonical bench
+          RUSTFLAGS: "-C target-cpu=x86-64-v2"
         shell: pwsh
         run: |
+          cargo build --release --bin shamata
           $exe = "target\release\shamata.exe"
           $uciOut = "uci`nisready`nquit" | & $exe
           $idLine = $uciOut | Select-String "^id name Shamata NNUE "
@@ -86,12 +91,15 @@ jobs:
           Write-Host "UCI verified: $idLine"
           & $exe bench 9 1
 
-  linux-check:
-    name: Linux Build & Tests
+  linux-x64-check:
+    name: Linux x64 Build & Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Verify embedded NNUE checksum
+        run: bash tools/verify_or_fetch_net.sh
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -101,8 +109,44 @@ jobs:
 
       - name: Run tests & release build
         env:
-          RUSTFLAGS: "-C target-cpu=x86-64"
+          RUSTFLAGS: "-C target-cpu=x86-64-v2"
         run: |
-          cargo test
+          cargo test --release --lib
           cargo build --release --bin shamata
           printf "uci\nisready\nquit\n" | ./target/release/shamata | grep -q "^uciok$"
+
+  arm64-check:
+    name: ARM64 NEON (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-arm64
+            os: ubuntu-24.04-arm
+            rustflags: "-C target-cpu=generic"
+          - label: macos-arm64
+            os: macos-14
+            rustflags: "-C target-cpu=apple-m1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify embedded NNUE checksum
+        run: bash tools/verify_or_fetch_net.sh
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.label }}
+
+      - name: Test NEON parity & release build
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo test --release --lib
+          cargo build --release --bin shamata
+          printf "uci\nisready\nquit\n" | ./target/release/shamata | grep -q "simd=neon"

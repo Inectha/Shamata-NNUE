@@ -1,11 +1,19 @@
 [package]
 name = "shamata"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/Inectha/Shamata-NNUE"
+homepage = "https://inectha.github.io/Shamata-NNUE/"
+readme = "README.md"
+keywords = ["chess", "uci", "nnue", "chess960", "engine"]
+categories = ["games"]
 description = "Shamata NNUE - Original UCI chess engine combining CCRL-grade search, NNUE evaluation, and human-like practicality."
 
 [features]
 scalar-nnue = []
+avx512 = []
+spsa = []
 lichess = ["dep:ureq", "dep:native-tls", "dep:serde", "dep:serde_json", "dep:toml"]
 
 [dependencies]

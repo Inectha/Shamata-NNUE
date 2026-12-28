@@ -34,6 +34,7 @@ pub struct EngineOptions {
     pub syzygy_path: String,
     pub eval_file: String,
     pub telemetry_log: String,
+    pub move_overhead_ms: u64,
     pub chess960: bool,
     pub human: HumanConfig,
 }
@@ -49,6 +50,7 @@ impl Default for EngineOptions {
             syzygy_path: "syzygy".to_string(),
             eval_file: "<embedded>".to_string(),
             telemetry_log: String::new(),
+            move_overhead_ms: 30,
             chess960: false,
             human: HumanConfig::default(),
         }
@@ -283,7 +285,19 @@ pub fn run_uci_loop() {
                 println!("option name TimePressure type spin default 0 min 0 max 100");
                 println!("option name DynamicContempt type spin default 0 min -100 max 100");
                 println!("option name HumanPacing type check default false");
+                println!("option name MoveOverhead type spin default 30 min 0 max 5000");
                 println!("option name UCI_Chess960 type check default false");
+                #[cfg(feature = "spsa")]
+                {
+                    println!("option name SpsaRfpMult type spin default 55 min 40 max 110");
+                    println!("option name SpsaRfpImp type spin default 21 min 5 max 40");
+                    println!("option name SpsaRazorMult type spin default 178 min 120 max 330");
+                    println!("option name SpsaFutilityMult type spin default 90 min 60 max 160");
+                    println!("option name SpsaProbcutMargin type spin default 171 min 120 max 270");
+                    println!("option name SpsaLmrBase type spin default 58 min 35 max 80");
+                    println!("option name SpsaLmrDiv type spin default 254 min 190 max 310");
+                    println!("option name SpsaHistLmrDiv type spin default 839 min 500 max 1200");
+                }
                 let net = crate::nnue::active_network();
                 println!(
                     "info string Shamata Capabilities schema_version=2 eval_net={} simd={} chess960=true",
@@ -319,7 +333,14 @@ pub fn run_uci_loop() {
                     Color::Black => (bt, wt, bi),
                 };
                 if let Some(t) = our_t {
-                    let b = compute_move_budget(t, opp_t, our_i, 30, None, board.fullmove);
+                    let b = compute_move_budget(
+                        t,
+                        opp_t,
+                        our_i,
+                        options.move_overhead_ms,
+                        None,
+                        board.fullmove,
+                    );
                     let raw_lim = SearchLimits {
                         max_depth: MAX_DEPTH,
                         soft_time_ms: Some(b.soft_ms),
@@ -333,8 +354,10 @@ pub fn run_uci_loop() {
                         ponder_budget: None,
                     };
                     let adj = options.human.adjust_limits(raw_lim);
-                    let soft = (adj.soft_time_ms.unwrap_or(b.soft_ms) * 85 / 100).max(15);
-                    let hard = adj.hard_time_ms.unwrap_or(b.hard_ms).max(soft);
+                    let hard_raw = adj.hard_time_ms.unwrap_or(b.hard_ms).max(2);
+                    let soft =
+                        (adj.soft_time_ms.unwrap_or(b.soft_ms) * 85 / 100).clamp(2, hard_raw);
+                    let hard = hard_raw.max(soft);
                     ponder_budget.0.store(soft, Ordering::Relaxed);
                     ponder_budget.1.store(hard, Ordering::Relaxed);
                 }
@@ -715,12 +738,13 @@ pub fn compute_move_budget(
     };
 
     let scaled_base = (base.saturating_mul(phase_pct) / 100).saturating_mul(clock_pct) / 100;
+    let min_floor = usable.clamp(2, 15);
     let soft_cap = if our_time_ms < 5_000 {
-        (usable / 4).max(15)
+        (usable / 4).max(min_floor)
     } else {
-        (usable / 2).max(15)
+        (usable / 2).max(min_floor)
     };
-    let soft_ms = scaled_base.clamp(15, soft_cap);
+    let soft_ms = scaled_base.clamp(min_floor, soft_cap);
     let hard_cap = if our_time_ms < 5_000 {
         (usable / 2).max(soft_ms)
     } else if our_time_ms < 15_000 {
@@ -797,7 +821,14 @@ fn parse_go<'a>(
     } else if infinite || depth.is_some() || max_nodes.is_some() {
         (None, None, 0)
     } else if let Some(t) = our_time {
-        let budget = compute_move_budget(t, opp_time, our_inc, 30, movestogo, board.fullmove);
+        let budget = compute_move_budget(
+            t,
+            opp_time,
+            our_inc,
+            options.move_overhead_ms,
+            movestogo,
+            board.fullmove,
+        );
         (Some(budget.soft_ms), Some(budget.hard_ms), budget.auto_tp)
     } else {
         (Some(1000), Some(2000), 0)
@@ -906,7 +937,19 @@ fn parse_setoption(cmd: &str, options: &mut EngineOptions) {
             }
         }
         "HumanPacing" => options.human.human_pacing = value.eq_ignore_ascii_case("true"),
+        "MoveOverhead" | "Move Overhead" => {
+            if let Ok(ov) = value.parse::<u64>() {
+                options.move_overhead_ms = ov.clamp(0, 5000);
+            }
+        }
         "UCI_Chess960" => options.chess960 = value.eq_ignore_ascii_case("true"),
+        #[cfg(feature = "spsa")]
+        spsa_name => {
+            if let Ok(v) = value.parse::<i32>() {
+                let _ = crate::search::set_spsa_param(spsa_name, v);
+            }
+        }
+        #[cfg(not(feature = "spsa"))]
         _ => {}
     }
 }
@@ -1260,8 +1303,13 @@ mod tests {
         );
 
         let zero_budget = compute_move_budget(0, Some(0), 0, 30, None, 1);
-        assert!(zero_budget.soft_ms >= 15);
+        assert!((2..=15).contains(&zero_budget.soft_ms));
         assert!(zero_budget.hard_ms >= zero_budget.soft_ms);
+
+        parse_setoption("setoption name MoveOverhead value 75", &mut opts);
+        assert_eq!(opts.move_overhead_ms, 75);
+        parse_setoption("setoption name Move Overhead value 9000", &mut opts);
+        assert_eq!(opts.move_overhead_ms, 5000);
 
         // Exactly 1 legal move: Kh8 is checked by Nf7, escapes blocked by Rg8/Pg7/Ph7,
         // and only Rf8xf7 can capture the checking knight.

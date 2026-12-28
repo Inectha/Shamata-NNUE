@@ -1,0 +1,32 @@
+{
+  "net_name": "gen13-v2-58m",
+  "arch": "SHNN-v2",
+  "arch_id": 2,
+  "file": "nets/gen13_v2.nnue",
+  "file_size": 14181968,
+  "sha256": "5dfda8608f87f3abcb03822aacf39587c2d62d2fb700e2a583ae7679535331b3",
+  "license": "GPL-3.0-only",
+  "embedded_default_since": "0.3.0",
+  "embedded_default_in": "1.0.0",
+  "input_features": 9216,
+  "king_buckets": 12,
+  "hidden_layer": 768,
+  "output_buckets": 8,
+  "qa": 255,
+  "qb": 64,
+  "eval_scale": 400,
+  "wdl_lambda": 0.0,
+  "total_positions": 58367908,
+  "training_corpus": "100% self-generated pure RL (gen11_s1..s4 20.28M + gen13_s1..s3 38.09M)",
+  "val_loss": 0.001508,
+  "promotion_match": {
+    "baseline": "gen11_c768 (0.2.2-base)",
+    "tc": "2+0.02",
+    "games": 600,
+    "record": "+255 =152 -193",
+    "elo_diff": "+36.03 +/- 23.75",
+    "los_pct": 99.86
+  },
+  "bench_9_1_pre_spsa_nodes": 1966376,
+  "bench_9_1_v1_0_0_spsa_nodes": 1656929
+}

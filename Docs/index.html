@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shamata NNUE — Human-Likeness Meets Original Rust NNUE Strength</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --card: #161d26;
+      --text: #e6edf3;
+      --muted: #9daab8;
+      --accent: #56b4e9;
+      --gold: #e69f00;
+      --border: #2a3441;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 2.5rem 1.25rem; }
+    header { border-bottom: 1px solid var(--border); padding-bottom: 1.75rem; margin-bottom: 2rem; }
+    h1 { font-size: 2.1rem; margin: 0 0 0.5rem; letter-spacing: -0.02em; }
+    .tag { display: inline-block; background: rgba(86,180,233,0.14); color: var(--accent); border: 1px solid rgba(86,180,233,0.4); border-radius: 999px; padding: 0.2rem 0.7rem; font-size: 0.8rem; font-weight: 600; margin-bottom: 0.75rem; }
+    .lead { color: var(--muted); font-size: 1.08rem; max-width: 720px; margin: 0 0 1.25rem; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+    .btn {
+      display: inline-block; text-decoration: none; padding: 0.65rem 1.15rem;
+      border-radius: 8px; font-weight: 600; font-size: 0.95rem;
+    }
+    .btn-primary { background: var(--accent); color: #081018; }
+    .btn-secondary { border: 1px solid var(--border); color: var(--text); background: var(--card); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.15rem; }
+    .card h3 { margin: 0 0 0.4rem; font-size: 1.05rem; color: var(--text); }
+    .card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    th, td { padding: 0.65rem 0.85rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+    th { color: var(--accent); background: rgba(255,255,255,0.03); }
+    tr:last-child td { border-bottom: none; }
+    code { background: rgba(255,255,255,0.07); padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.86rem; }
+    .note { background: rgba(230,159,0,0.09); border: 1px solid rgba(230,159,0,0.35); border-radius: 8px; padding: 0.85rem 1rem; font-size: 0.9rem; color: #f3d285; margin: 1.25rem 0; }
+    footer { margin-top: 2.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.85rem; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="tag">v1.0.0 &bull; 100% Original Rust Engine &amp; Self-Play NNUE</div>
+      <h1>Shamata NNUE</h1>
+      <p class="lead">
+        A standalone UCI &amp; Chess960 chess engine built from scratch in Rust. Combines a fast multi-architecture
+        NNUE evaluation (<code>HalfKAv2-hm</code>) with a Grandmaster-grade practical sparring layer
+        (<code>HumanMode</code>, Dual WDL, <code>BookPersonality</code>, Swindle &amp; Clock-Shark) from 1000 Elo to Grandmaster.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/Inectha/Shamata-NNUE/releases/latest">Download v1.0.0 Binaries</a>
+        <a class="btn btn-secondary" href="https://github.com/Inectha/Shamata">Shamata Desktop GUI</a>
+        <a class="btn btn-secondary" href="https://github.com/Inectha/Shamata-NNUE">Source Code (GPL-3.0)</a>
+      </div>
+    </header>
+
+    <section>
+      <h2>10-Second Tryout &rarr; 60-Second Install</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>1. Pick your binary</h3>
+          <p>Download the matching archive from <a href="https://github.com/Inectha/Shamata-NNUE/releases/latest">GitHub Releases</a>. The <code>gen13_v2</code> NNUE network is embedded inside the executable — zero extra setup.</p>
+        </div>
+        <div class="card">
+          <h3>2. Add to any UCI GUI</h3>
+          <p>Load <code>shamata</code> in <strong>Shamata GUI</strong>, CuteChess, Arena, Nibbler, or BanksiaGUI. Play standard chess or enable <code>UCI_Chess960</code> for Freestyle Chess.</p>
+        </div>
+        <div class="card">
+          <h3>3. Choose your partner</h3>
+          <p>Keep <code>HumanMode=false</code> for pure objective strength, or enable <code>HumanMode=true</code> with <code>Style</code>, <code>UCI_Elo</code> (800&ndash;3000), and <code>DynamicContempt</code>.</p>
+        </div>
+      </div>
+      <div class="note">
+        <strong>Windows SmartScreen tip:</strong> Because Shamata is an independent open-source release, Windows may show &ldquo;More info &rarr; Run anyway&rdquo; on first launch. Verify downloads anytime against <code>SHA256SUMS.txt</code> attached to each release.
+      </div>
+    </section>
+
+    <section>
+      <h2>Which CPU Tier Should I Download?</h2>
+      <table>
+        <thead>
+          <tr><th>Platform / Build</th><th>CPU Requirement</th><th>SIMD Kernel</th><th>Recommended For</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>Windows-x64-avx2</code></td><td>Haswell / Zen 1+ (2013+)</td><td>AVX2</td><td>Most modern Windows PCs (default)</td></tr>
+          <tr><td><code>Windows-x64-avx512</code></td><td>Zen 4 / Ice Lake+</td><td>AVX-512BW</td><td>Latest high-end desktops</td></tr>
+          <tr><td><code>Windows-x64-v2</code></td><td>Any x86-64 with SSE4.1</td><td>SSE4.1</td><td>Older laptops &amp; compatibility</td></tr>
+          <tr><td><code>Linux-x64-avx2</code> / <code>avx512</code> / <code>v2</code></td><td>x86-64 Linux</td><td>AVX2 / AVX-512BW / SSE4.1</td><td>CCRL, OpenBench &amp; Lichess bots</td></tr>
+          <tr><td><code>Linux-arm64-neon</code></td><td>ARMv8 / Raspberry Pi 4+</td><td>ARM64 NEON</td><td>ARM servers &amp; SBCs</td></tr>
+          <tr><td><code>macOS-arm64-neon</code></td><td>Apple M1 / M2 / M3 / M4</td><td>ARM64 NEON</td><td>Apple Silicon Macs</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Highlights in v1.0.0</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Original Lineage</h3>
+          <p>100% hand-written Rust board, movegen, PVS search, SIMD kernels, and <code>60.08M+</code> pure self-play RL positions — zero Stockfish or third-party labels.</p>
+        </div>
+        <div class="card">
+          <h3>Dual WDL &amp; Chess960</h3>
+          <p>Calibrated objective + practical win/draw/loss curves, full 960/960 Scharnagl castling, Shredder-FEN, and K&times;R wire protocol verified in fastchess.</p>
+        </div>
+        <div class="card">
+          <h3>SHAMATA_JSON v2 &amp; SHNN v3</h3>
+          <p>Open versioned coaching stream with <code>piece_eval</code> attribution, plus forward-ready <code>SHNN v3</code> runtime and <code>100M+</code> mmap streaming trainer.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Canonical repositories: <a href="https://github.com/Inectha/Shamata-NNUE">Inectha/Shamata-NNUE</a> &bull;
+      <a href="https://github.com/Inectha/Shamata">Inectha/Shamata</a> &bull;
+      License: GPL-3.0-only &bull; Provenance: <a href="https://github.com/Inectha/Shamata-NNUE/blob/main/Docs/ORIGINALITY.md">Docs/ORIGINALITY.md</a>
+    </footer>
+  </div>
+</body>
+</html>

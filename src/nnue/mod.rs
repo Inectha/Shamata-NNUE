@@ -10,6 +10,7 @@ pub mod accumulator;
 pub mod network;
 pub mod simd;
 pub mod v2;
+pub mod v3;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -27,6 +28,11 @@ pub use v2::{
     piece_attribution_v2, v2_feature_index, AccumulatorStackV2, NnueWeightsV2, V2_ARCH_ID,
     V2_EXPECTED_FILE_SIZE, V2_FORMAT_VERSION, V2_HL, V2_INPUT_FEATURES, V2_KING_BUCKETS,
     V2_OUTPUT_BUCKETS,
+};
+pub use v3::{
+    evaluate_board_full_v3, evaluate_stack_v3, evaluate_v3_heads, NnueWeightsV3, V3_ARCH_ID,
+    V3_EXPECTED_FILE_SIZE, V3_FORMAT_VERSION, V3_L2_EVAL_MAX, V3_L2_HIDDEN, V3_L2_INPUT,
+    V3_L2_WEIGHT_MAX,
 };
 
 /// Counterfactual root-only NNUE piece attribution entry (`delta_cp = base_cp - without_piece_cp`
@@ -50,33 +56,14 @@ pub fn piece_attribution(board: &Board, net: &NnueNetwork) -> Vec<PieceAttributi
 
 /// Returns the active SIMD inference tier string for the `uci` capability banner.
 pub fn active_simd_tier() -> &'static str {
-    #[cfg(feature = "scalar-nnue")]
-    {
-        "scalar"
-    }
-    #[cfg(all(
-        not(feature = "scalar-nnue"),
-        any(target_arch = "x86", target_arch = "x86_64")
-    ))]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            "avx2"
-        } else {
-            "scalar"
-        }
-    }
-    #[cfg(all(
-        not(feature = "scalar-nnue"),
-        not(any(target_arch = "x86", target_arch = "x86_64"))
-    ))]
-    {
-        "scalar"
-    }
+    simd::detected_simd_tier().as_str()
 }
 
-/// Dual-format full from-scratch evaluation (dispatches V1 or V2 cleanly).
+/// Dual-format full from-scratch evaluation (dispatches V1, V2, or V3 cleanly).
 pub fn evaluate_board_full(board: &Board, net: &NnueNetwork) -> i32 {
-    if let Some(w2) = net.as_v2() {
+    if let Some(w3) = net.as_v3() {
+        evaluate_board_full_v3(board, w3)
+    } else if let Some(w2) = net.as_v2() {
         evaluate_board_full_v2(board, w2)
     } else {
         evaluate_board_full_v1(board, net)
@@ -144,8 +131,14 @@ impl NnueState {
         match self {
             Self::V1(stack) => stack.evaluate(ply, board.side, net),
             Self::V2(stack) => {
-                let w2 = net.as_v2().expect("NnueState::V2 requires SHNN v2 network");
-                stack.evaluate(ply, board, w2)
+                if let Some(w3) = net.as_v3() {
+                    evaluate_stack_v3(stack, ply, board, w3)
+                } else {
+                    let w2 = net
+                        .as_v2()
+                        .expect("NnueState::V2 requires SHNN v2/v3 network");
+                    stack.evaluate(ply, board, w2)
+                }
             }
         }
     }
@@ -986,5 +979,272 @@ mod tests {
             castles_tested > 0,
             "expected castling moves in 1000 FRC games"
         );
+    }
+
+    #[test]
+    fn multi_arch_simd_kernels_match_scalar_bit_for_bit() {
+        let mut rng = SplitMix64(0x51D1_1000_2026_1228);
+        let mut stm = [0i16; V2_HL];
+        let mut ntm = [0i16; V2_HL];
+        let mut w_stm = [0i16; V2_HL];
+        let mut w_ntm = [0i16; V2_HL];
+        let mut w_add = [0i16; V2_HL];
+        let mut w_sub = [0i16; V2_HL];
+
+        // 1. Extreme saturation: alternating, ALL-+127, and ALL--127 (catches i32 lane overflows
+        //    in SSE4.1 / NEON reductions where alternating signs would otherwise cancel out).
+        for (sign_w_stm, sign_w_ntm) in [(0i16, 0i16), (127, 127), (-127, -127)] {
+            for i in 0..V2_HL {
+                stm[i] = 255;
+                ntm[i] = 255;
+                if sign_w_stm == 0 {
+                    w_stm[i] = if i % 2 == 0 { 127 } else { -127 };
+                    w_ntm[i] = if i % 3 == 0 { -127 } else { 127 };
+                } else {
+                    w_stm[i] = sign_w_stm;
+                    w_ntm[i] = sign_w_ntm;
+                }
+                w_add[i] = i16::MAX / 2;
+                w_sub[i] = i16::MIN / 2;
+            }
+            let s_ext = simd::forward_scalar_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, 17);
+            assert_eq!(
+                s_ext,
+                simd::forward_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, 17)
+            );
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            unsafe {
+                if std::arch::is_x86_feature_detected!("sse4.1") {
+                    assert_eq!(
+                        s_ext,
+                        simd::forward_sse41_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, 17),
+                        "SSE4.1 extreme overflow mismatch sign=({sign_w_stm},{sign_w_ntm})"
+                    );
+                }
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    assert_eq!(
+                        s_ext,
+                        simd::forward_avx2_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, 17),
+                        "AVX2 extreme overflow mismatch sign=({sign_w_stm},{sign_w_ntm})"
+                    );
+                }
+                #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                if std::arch::is_x86_feature_detected!("avx2")
+                    && std::arch::is_x86_feature_detected!("avx512f")
+                    && std::arch::is_x86_feature_detected!("avx512bw")
+                {
+                    assert_eq!(
+                        s_ext,
+                        simd::forward_avx512_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, 17)
+                    );
+                }
+            }
+        }
+
+        // 2. 200 random vectors covering forward + add_sub_inplace_n
+        for trial in 0..200 {
+            for i in 0..V2_HL {
+                stm[i] = ((rng.next() % 900) as i16) - 300;
+                ntm[i] = ((rng.next() % 900) as i16) - 300;
+                w_stm[i] = ((rng.next() % 255) as i16) - 127;
+                w_ntm[i] = ((rng.next() % 255) as i16) - 127;
+                w_add[i] = (rng.next() as i16).wrapping_mul(3);
+                w_sub[i] = (rng.next() as i16).wrapping_mul(5);
+            }
+            let bias = ((trial % 50) as i16) - 25;
+            let ref_cp = simd::forward_scalar_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, bias);
+            assert_eq!(
+                ref_cp,
+                simd::forward_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, bias)
+            );
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            unsafe {
+                if std::arch::is_x86_feature_detected!("sse4.1") {
+                    assert_eq!(
+                        ref_cp,
+                        simd::forward_sse41_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, bias)
+                    );
+                    let mut a_ref = stm;
+                    let mut a_sse = stm;
+                    simd::add_sub_inplace_scalar_n::<V2_HL>(&mut a_ref, &w_add, &w_sub);
+                    simd::add_sub_inplace_sse41_n::<V2_HL>(&mut a_sse, &w_add, &w_sub);
+                    assert_eq!(a_ref, a_sse);
+                }
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    assert_eq!(
+                        ref_cp,
+                        simd::forward_avx2_n::<V2_HL>(&stm, &ntm, &w_stm, &w_ntm, bias)
+                    );
+                    let mut a_ref = stm;
+                    let mut a_avx = stm;
+                    simd::add_sub_inplace_scalar_n::<V2_HL>(&mut a_ref, &w_add, &w_sub);
+                    simd::add_sub_inplace_avx2_n::<V2_HL>(&mut a_avx, &w_add, &w_sub);
+                    assert_eq!(a_ref, a_avx);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shnn_v3_zero_l2_matches_v2_and_simd_lane_order_and_corrupt_rejection() {
+        crate::attacks::init_attacks();
+        let v2_bytes = NnueNetwork::embedded_bytes();
+        let v2_net = NnueNetwork::embedded();
+        let mut v3_bytes = v3::upgrade_v2_bytes_to_zero_l2_v3(v2_bytes);
+        assert_eq!(v3_bytes.len(), V3_EXPECTED_FILE_SIZE);
+        let v3_zero = NnueNetwork::from_bytes(&v3_bytes).expect("zero-L2 v3 parses");
+        assert!(v3_zero.is_v3());
+
+        // 1. Zero-L2 v3 matches embedded v2 identically on startpos & tactical positions
+        for fen in [
+            Board::START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        ] {
+            let b = Board::from_fen(fen).unwrap();
+            assert_eq!(
+                evaluate_board_full(&b, &v2_net),
+                evaluate_board_full(&b, &v3_zero)
+            );
+            let (_, wdl, sharp) = evaluate_v3_heads(&b, v3_zero.as_v3().unwrap());
+            assert_eq!(wdl.0 + wdl.1 + wdl.2, 1000);
+            assert!(sharp <= 100);
+        }
+
+        // 2. Corrupt i8 (>64) and i16 (>127) rejection
+        let l2_off = HEADER_SIZE + v2::V2_PAYLOAD_SIZE;
+        v3_bytes[l2_off] = 65u8;
+        assert!(matches!(
+            NnueNetwork::from_bytes(&v3_bytes),
+            Err(NnueError::OutputWeightOutOfRange { .. })
+        ));
+        v3_bytes[l2_off] = 0u8;
+        let l2_eval_off = l2_off
+            + V2_OUTPUT_BUCKETS * V3_L2_HIDDEN * V3_L2_INPUT
+            + V2_OUTPUT_BUCKETS * V3_L2_HIDDEN * 4;
+        v3_bytes[l2_eval_off..l2_eval_off + 2].copy_from_slice(&128i16.to_le_bytes());
+        assert!(matches!(
+            NnueNetwork::from_bytes(&v3_bytes),
+            Err(NnueError::OutputWeightOutOfRange { .. })
+        ));
+
+        // 3. Extreme saturation & random pairwise-pack + dot_u8_i8 lane-order parity
+        let mut w3 = NnueWeightsV3::new_zeroed_box();
+        let mut rng = SplitMix64(0x3333_7777_ABCD_EF01);
+        let mut stm = [0i16; V2_HL];
+        let mut ntm = [0i16; V2_HL];
+        for i in 0..V2_HL {
+            stm[i] = ((rng.next() % 320) as i16) - 40;
+            ntm[i] = ((rng.next() % 320) as i16) - 40;
+        }
+        for k in 0..V3_L2_HIDDEN {
+            w3.l2_biases[0][k] = ((rng.next() % 4096) as i32) - 2048;
+            w3.l2_eval_weights[0][k] = ((rng.next() % 255) as i16) - 127;
+            for slot in w3.l2_weights[0][k].iter_mut() {
+                *slot = ((rng.next() % 129) as i16 - 64) as i8;
+            }
+        }
+        w3.sync_transposed();
+        let mut p_scalar = [0u8; V3_L2_INPUT];
+        v3::pack_pairwise_scalar(&stm, &ntm, &mut p_scalar);
+        let ref_act = v3::compute_l2_activations_scalar(&stm, &ntm, &w3, 0);
+        let simd_act = v3::compute_l2_activations(&stm, &ntm, &w3, 0);
+        assert_eq!(ref_act, simd_act);
+        assert_eq!(
+            v3::forward_v3_scalar(&stm, &ntm, &w3, 0),
+            v3::forward_v3(&stm, &ntm, &w3, 0)
+        );
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        unsafe {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                let mut p_avx = [0u8; V3_L2_INPUT];
+                v3::pack_pairwise_avx2(&stm, &ntm, &mut p_avx);
+                assert_eq!(
+                    p_scalar, p_avx,
+                    "AVX2 permute4x64 pairwise pack lane order mismatch!"
+                );
+                assert_eq!(
+                    v3::dot_u8_i8_scalar(&p_scalar, &w3.l2_weights[0][0]),
+                    v3::dot_u8_i8_avx2(&p_avx, &w3.l2_weights[0][0])
+                );
+            }
+            if std::arch::is_x86_feature_detected!("sse4.1") {
+                let mut p_sse = [0u8; V3_L2_INPUT];
+                v3::pack_pairwise_sse41(&stm, &ntm, &mut p_sse);
+                assert_eq!(p_scalar, p_sse);
+                assert_eq!(
+                    v3::dot_u8_i8_scalar(&p_scalar, &w3.l2_weights[0][0]),
+                    v3::dot_u8_i8_sse41(&p_sse, &w3.l2_weights[0][0])
+                );
+            }
+        }
+        // Extreme max saturation check: p=127, w=±64 must NEVER saturate i16 in maddubs!
+        let p_max = [127u8; V3_L2_INPUT];
+        let w_pos = [64i8; V3_L2_INPUT];
+        let w_neg = [-64i8; V3_L2_INPUT];
+        let expected_max = (V3_L2_INPUT as i32) * 127 * 64;
+        assert_eq!(v3::dot_u8_i8_scalar(&p_max, &w_pos), expected_max);
+        assert_eq!(v3::dot_u8_i8_scalar(&p_max, &w_neg), -expected_max);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        unsafe {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                assert_eq!(v3::dot_u8_i8_avx2(&p_max, &w_pos), expected_max);
+                assert_eq!(v3::dot_u8_i8_avx2(&p_max, &w_neg), -expected_max);
+            }
+        }
+
+        // 4. Exhaustive `forward_v3` vs `forward_v3_scalar` parity for NNZ_LUT + paired-i16 unroll:
+        //    (a) all-zero (`nnz_len == 0`)
+        let zero_acc = [0i16; V2_HL];
+        assert_eq!(
+            v3::forward_v3_scalar(&zero_acc, &zero_acc, &w3, 0),
+            v3::forward_v3(&zero_acc, &zero_acc, &w3, 0)
+        );
+
+        //    (b) full-dense worst-case `p=127, w=±64` -> paired i16 sum `±32_512` (`nnz_len == 192`)
+        let max_acc = [255i16; V2_HL];
+        let mut w3_ext = NnueWeightsV3::new_zeroed_box();
+        for k in 0..V3_L2_HIDDEN {
+            let sign = if k % 2 == 0 { 64i8 } else { -64i8 };
+            w3_ext.l2_weights[0][k].fill(sign);
+            w3_ext.l2_biases[0][k] = if k % 2 == 0 { -1024 } else { 1024 };
+            w3_ext.l2_eval_weights[0][k] = if k % 2 == 0 { 127 } else { -127 };
+        }
+        w3_ext.sync_transposed();
+        assert_eq!(
+            v3::forward_v3_scalar(&max_acc, &max_acc, &w3_ext, 0),
+            v3::forward_v3(&max_acc, &max_acc, &w3_ext, 0)
+        );
+
+        //    (c) 64 randomized sparsity patterns covering every `nnz_len % 4 in {0, 1, 2, 3}`
+        let mut seen_mod4 = 0u8;
+        let mut tmp_p = [0u8; V3_L2_INPUT];
+        for trial in 0..64usize {
+            let mut s = [0i16; V2_HL];
+            let mut n = [0i16; V2_HL];
+            let active_count = (trial * 3) % V2_HL;
+            for _ in 0..active_count {
+                let pos = (rng.next() as usize) % (V2_HL / 2);
+                s[pos] = 20 + ((rng.next() % 236) as i16);
+                s[pos + V2_HL / 2] = 20 + ((rng.next() % 236) as i16);
+                let pos2 = (rng.next() as usize) % (V2_HL / 2);
+                n[pos2] = 20 + ((rng.next() % 236) as i16);
+                n[pos2 + V2_HL / 2] = 20 + ((rng.next() % 236) as i16);
+            }
+            v3::pack_pairwise_scalar(&s, &n, &mut tmp_p);
+            let nnz_chunks = tmp_p
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|c| **c != [0, 0, 0, 0])
+                .count();
+            seen_mod4 |= 1u8 << (nnz_chunks % 4);
+            assert_eq!(
+                v3::forward_v3_scalar(&s, &n, &w3, 0),
+                v3::forward_v3(&s, &n, &w3, 0),
+                "forward_v3 mismatch trial={trial} nnz_chunks={nnz_chunks}"
+            );
+        }
+        assert_eq!(seen_mod4, 0b1111, "expected all nnz_len % 4 tails covered");
     }
 }

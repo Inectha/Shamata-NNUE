@@ -32,6 +32,9 @@ $CargoExtra = @()
 if ($Offline) { $CargoExtra += "--offline" }
 
 function Invoke-Checks {
+    Write-Host "`n=== [0] Verifying embedded NNUE SHA-256 integrity ===" -ForegroundColor Cyan
+    & (Join-Path $PSScriptRoot "verify_or_fetch_net.ps1")
+
     Write-Host "`n=== [1] Checking formatting (cargo fmt --check) ===" -ForegroundColor Cyan
     cargo fmt --check
     if ($LASTEXITCODE -ne 0) { throw "cargo fmt --check failed (run 'cargo fmt')" }
@@ -102,7 +105,7 @@ function Invoke-Fastchess([bool]$UseSprt) {
     $tc = "{0:0.##}+{1:0.##}" -f $BaseSec, $IncSec
 
     # Explicitly disable TelemetryLog on both sides to guarantee lock-free parallel SPRT
-    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-0.5.0", "option.TelemetryLog=<empty>")
+    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-1.0.0", "option.TelemetryLog=<empty>")
     $eng2Opts = @("cmd=$baseExe", "name=Shamata-0.20.0", "option.TelemetryLog=<empty>")
     if ($EvalFile -and $EvalFile.Trim().Length -gt 0) {
         $evalResolved = (Resolve-Path $EvalFile).Path

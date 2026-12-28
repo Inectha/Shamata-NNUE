@@ -17,6 +17,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   check-version:
@@ -68,7 +70,6 @@ jobs:
             fi
             SHOULD="true"
           else
-            # Push to main touching Cargo.toml: release automatically when version changed!
             if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
               PREV_VER="$(git show HEAD~1:Cargo.toml | grep -m1 -E '^version\s*=\s*"[^"]+"' | sed -E 's/^version\s*=\s*"([^"]+)".*/\1/' || true)"
             else
@@ -93,8 +94,6 @@ jobs:
           echo "release_ver=${VER}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
 
-          echo "Detected: should_release=${SHOULD}, tag=${TAG}, ver=${VER}, prerelease=${IS_PRE}"
-
   build:
     name: Build (${{ matrix.label }})
     needs: check-version
@@ -104,31 +103,92 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - label: windows-x64-v2
+            os: windows-latest
+            rustflags: "-C target-cpu=x86-64-v2"
+            features: "lichess"
+            artifact_suffix: "Windows-x64-v2"
+            ext: ".exe"
+            build_lichess: true
+            archive: "zip"
+            check_avx512: false
           - label: windows-x64-avx2
             os: windows-latest
             rustflags: "-C target-cpu=x86-64-v3"
+            features: "lichess"
             artifact_suffix: "Windows-x64-avx2"
             ext: ".exe"
             build_lichess: true
             archive: "zip"
-          - label: windows-x64-portable
+            check_avx512: false
+          - label: windows-x64-avx512
             os: windows-latest
-            rustflags: "-C target-cpu=x86-64"
-            artifact_suffix: "Windows-x64"
+            rustflags: "-C target-cpu=x86-64-v4"
+            features: "avx512,lichess"
+            artifact_suffix: "Windows-x64-avx512"
             ext: ".exe"
             build_lichess: true
             archive: "zip"
-          - label: linux-x64
+            check_avx512: true
+          - label: linux-x64-v2
             os: ubuntu-latest
-            rustflags: "-C target-cpu=x86-64"
-            artifact_suffix: "Linux-x64"
+            rustflags: "-C target-cpu=x86-64-v2"
+            features: ""
+            artifact_suffix: "Linux-x64-v2"
             ext: ""
             build_lichess: false
             archive: "tar.gz"
+            check_avx512: false
+          - label: linux-x64-avx2
+            os: ubuntu-latest
+            rustflags: "-C target-cpu=x86-64-v3"
+            features: "lichess"
+            artifact_suffix: "Linux-x64-avx2"
+            ext: ""
+            build_lichess: true
+            archive: "tar.gz"
+            check_avx512: false
+          - label: linux-x64-avx512
+            os: ubuntu-latest
+            rustflags: "-C target-cpu=x86-64-v4"
+            features: "avx512"
+            artifact_suffix: "Linux-x64-avx512"
+            ext: ""
+            build_lichess: false
+            archive: "tar.gz"
+            check_avx512: true
+          - label: linux-arm64-neon
+            os: ubuntu-24.04-arm
+            rustflags: "-C target-cpu=generic"
+            features: ""
+            artifact_suffix: "Linux-arm64-neon"
+            ext: ""
+            build_lichess: false
+            archive: "tar.gz"
+            check_avx512: false
+          - label: macos-arm64-neon
+            os: macos-14
+            rustflags: "-C target-cpu=apple-m1"
+            features: ""
+            artifact_suffix: "macOS-arm64-neon"
+            ext: ""
+            build_lichess: false
+            archive: "tar.gz"
+            check_avx512: false
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Verify embedded NNUE checksum (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\tools\verify_or_fetch_net.ps1
+
+      - name: Verify embedded NNUE checksum (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash tools/verify_or_fetch_net.sh
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -141,17 +201,34 @@ jobs:
       - name: Build release binaries
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
-        run: |
-          cargo build --release --bin shamata
-          if [ "${{ matrix.build_lichess }}" = "true" ]; then
-            cargo build --release --features lichess --bin shamata_lichess
-          fi
-        shell: bash
-
-      - name: Smoke-test UCI handshake
         shell: bash
         run: |
           set -euo pipefail
+          BASE_FEAT=""
+          if [[ "${{ matrix.features }}" == *avx512* ]]; then
+            BASE_FEAT="--features avx512"
+          fi
+          cargo build --release ${BASE_FEAT} --bin shamata
+          if [ "${{ matrix.build_lichess }}" = "true" ]; then
+            cargo build --release --features "${{ matrix.features }}" --bin shamata_lichess
+          fi
+
+      - name: Smoke-test UCI handshake (guarded for AVX-512 hosts)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.check_avx512 }}" = "true" ]; then
+            if [ "${RUNNER_OS:-}" = "Windows" ]; then
+              HAS_AVX512="$(pwsh -NoProfile -Command "[System.Runtime.Intrinsics.X86.Avx512Bw]::IsSupported" 2>/dev/null || echo "False")"
+              if [ "$HAS_AVX512" != "True" ]; then
+                echo "Windows host lacks AVX-512BW; skipping live execution to avoid SIGILL"
+                exit 0
+              fi
+            elif [ -f /proc/cpuinfo ] && ! grep -q "avx512bw" /proc/cpuinfo; then
+              echo "Host lacks avx512bw; skipping live execution to avoid SIGILL"
+              exit 0
+            fi
+          fi
           BIN="target/release/shamata${{ matrix.ext }}"
           OUT="$(printf "uci\nisready\nquit\n" | "./$BIN")"
           echo "$OUT" | grep -q "^id name Shamata NNUE "
@@ -177,11 +254,13 @@ jobs:
           Copy-Item "LICENSE" "$dist\LICENSE" -Force
           New-Item -ItemType Directory -Force -Path "$dist\Docs" | Out-Null
           Copy-Item "Docs\NNUE_SPEC.md" "$dist\Docs\NNUE_SPEC.md" -Force
+          Copy-Item "Docs\ORIGINALITY.md" "$dist\Docs\ORIGINALITY.md" -Force
+          Copy-Item "nets\LICENSE-NNUE.md" "$dist\LICENSE-NNUE.md" -Force
           $outFile = "Shamata-NNUE-$ver-$suffix.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $outFile -Force
           "ASSET_FILE=$outFile" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Package Linux archive
+      - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
@@ -193,8 +272,14 @@ jobs:
           cp target/release/shamata "${DIST}/shamata-${VER}"
           cp target/release/shamata "${DIST}/shamata"
           chmod +x "${DIST}/shamata-${VER}" "${DIST}/shamata"
+          if [ -f target/release/shamata_lichess ]; then
+            cp target/release/shamata_lichess "${DIST}/shamata_lichess"
+            chmod +x "${DIST}/shamata_lichess"
+            cp lichess.toml "${DIST}/lichess.toml"
+          fi
           cp README.md CHANGELOG.md LICENSE "${DIST}/"
-          cp Docs/NNUE_SPEC.md "${DIST}/Docs/NNUE_SPEC.md"
+          cp nets/LICENSE-NNUE.md "${DIST}/LICENSE-NNUE.md"
+          cp Docs/NNUE_SPEC.md Docs/ORIGINALITY.md "${DIST}/Docs/"
           OUT_FILE="${DIST}.tar.gz"
           tar -czf "${OUT_FILE}" "${DIST}"
           echo "ASSET_FILE=${OUT_FILE}" >> "$GITHUB_ENV"
@@ -211,18 +296,62 @@ jobs:
     needs: [check-version, build]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
 
+      - name: Generate minimal SPDX SBOM from Cargo.lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, subprocess, datetime
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked"]))
+          pkgs = []
+          for p in meta.get("packages", []):
+              pkgs.append({
+                  "SPDXID": f"SPDXRef-Pkg-{p['name']}-{p['version']}".replace("_", "-"),
+                  "name": p["name"],
+                  "versionInfo": p["version"],
+                  "licenseDeclared": p.get("license") or "NOASSERTION",
+                  "downloadLocation": p.get("repository") or "NOASSERTION",
+              })
+          sbom = {
+              "spdxVersion": "SPDX-2.3",
+              "dataLicense": "CC0-1.0",
+              "SPDXID": "SPDXRef-DOCUMENT",
+              "name": "Shamata-NNUE-${{ needs.check-version.outputs.release_tag }}",
+              "documentNamespace": "https://github.com/Inectha/Shamata-NNUE/releases/${{ needs.check-version.outputs.release_tag }}",
+              "creationInfo": {
+                  "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "creators": ["Tool: shamata-release-workflow"],
+              },
+              "packages": pkgs,
+          }
+          with open("release-assets/sbom.spdx.json", "w", encoding="utf-8") as f:
+              json.dump(sbom, f, indent=2)
+          PY
+
       - name: Generate SHA-256 checksums
         working-directory: release-assets
         run: |
           ls -la
-          sha256sum Shamata-NNUE-* > SHA256SUMS.txt
+          sha256sum Shamata-NNUE-* sbom.spdx.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: "release-assets/Shamata-NNUE-*"
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
@@ -233,3 +362,24 @@ jobs:
           make_latest: ${{ needs.check-version.outputs.is_prerelease != 'true' && 'true' || 'false' }}
           generate_release_notes: true
           files: release-assets/*
+
+      - name: Dispatch engine-updated event to Shamata GUI (guarded)
+        env:
+          CROSS_REPO_PAT: ${{ secrets.CROSS_REPO_PAT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CROSS_REPO_PAT:-}" ]; then
+            echo "CROSS_REPO_PAT not configured; skipping cross-repo dispatch."
+            exit 0
+          fi
+          WIN_SHA="$(grep 'Windows-x64-avx2.zip' release-assets/SHA256SUMS.txt | awk '{print $1}' | head -n1 || true)"
+          PAYLOAD="$(printf '{"event_type":"engine-updated","client_payload":{"version":"%s","tag":"%s","sha256":"%s","schema_version":2,"license":"GPL-3.0-only"}}' \
+            "${{ needs.check-version.outputs.release_ver }}" \
+            "${{ needs.check-version.outputs.release_tag }}" \
+            "${WIN_SHA}")"
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${CROSS_REPO_PAT}" \
+            "https://api.github.com/repos/Inectha/Shamata/dispatches" \
+            -d "${PAYLOAD}"

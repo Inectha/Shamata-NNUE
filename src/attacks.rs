@@ -12,14 +12,17 @@ struct MagicEntry {
     offset: usize,
 }
 
+const ROOK_TABLE_SIZE: usize = 102_400;
+const BISHOP_TABLE_SIZE: usize = 5_248;
+
 struct MagicTables {
     rook_entries: [MagicEntry; 64],
     bishop_entries: [MagicEntry; 64],
-    rook_attacks: Vec<Bitboard>,
-    bishop_attacks: Vec<Bitboard>,
+    rook_attacks: [Bitboard; ROOK_TABLE_SIZE],
+    bishop_attacks: [Bitboard; BISHOP_TABLE_SIZE],
 }
 
-static MAGICS: OnceLock<MagicTables> = OnceLock::new();
+static MAGICS: OnceLock<Box<MagicTables>> = OnceLock::new();
 
 #[inline(always)]
 fn tables() -> &'static MagicTables {
@@ -219,22 +222,33 @@ fn find_magic(
     }
 }
 
-fn init_magic_tables() -> MagicTables {
+fn init_magic_tables() -> Box<MagicTables> {
     let mut rng = Rng(0x5A48_414D_4154_4166);
-    let mut rook_attacks = Vec::with_capacity(102_400);
-    let mut bishop_attacks = Vec::with_capacity(5_248);
+    let mut rook_vec = Vec::with_capacity(ROOK_TABLE_SIZE);
+    let mut bishop_vec = Vec::with_capacity(BISHOP_TABLE_SIZE);
 
     let rook_entries: [MagicEntry; 64] =
-        std::array::from_fn(|sq| find_magic(sq as u8, true, &mut rng, &mut rook_attacks));
+        std::array::from_fn(|sq| find_magic(sq as u8, true, &mut rng, &mut rook_vec));
     let bishop_entries: [MagicEntry; 64] =
-        std::array::from_fn(|sq| find_magic(sq as u8, false, &mut rng, &mut bishop_attacks));
+        std::array::from_fn(|sq| find_magic(sq as u8, false, &mut rng, &mut bishop_vec));
 
-    MagicTables {
-        rook_entries,
-        bishop_entries,
-        rook_attacks,
-        bishop_attacks,
-    }
+    assert!(rook_vec.len() <= ROOK_TABLE_SIZE);
+    assert!(bishop_vec.len() <= BISHOP_TABLE_SIZE);
+
+    let layout = std::alloc::Layout::new::<MagicTables>();
+    // SAFETY: `MagicTables` is POD integer/array fields; zero-initialization is valid.
+    let mut boxed = unsafe {
+        let ptr = std::alloc::alloc_zeroed(layout) as *mut MagicTables;
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        Box::from_raw(ptr)
+    };
+    boxed.rook_entries = rook_entries;
+    boxed.bishop_entries = bishop_entries;
+    boxed.rook_attacks[..rook_vec.len()].copy_from_slice(&rook_vec);
+    boxed.bishop_attacks[..bishop_vec.len()].copy_from_slice(&bishop_vec);
+    boxed
 }
 
 #[cfg(test)]

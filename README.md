@@ -23,7 +23,7 @@
 
 **Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and self-trained **SHNN v2 (`gen13_v2`)** NNUE evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
 
-> **Just want to play, analyze games, or train openings?** Download **[Shamata Chess Studio](https://github.com/Inectha/Shamata-GUI)** — this engine is already bundled and ready to use out of the box.
+> **Just want to play, analyze games, or train openings?** Download **[Shamata Chess Studio](https://github.com/Inectha/Shamata)** — this engine is already bundled and ready to use out of the box. See also the **[v1.0.0 Product Hub](https://inectha.github.io/Shamata-NNUE/)**.
 
 It runs two complementary modes on top of a single high-speed search core:
 
@@ -38,10 +38,13 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 
 | Package | Target CPU | Best For |
 | :--- | :--- | :--- |
-| **`Shamata-NNUE-<ver>-Windows-x64-avx2.zip`** | `x86-64-v3` (AVX2, BMI2, FMA, POPCNT) | Most modern Windows PCs (recommended, fastest NPS) |
-| **`Shamata-NNUE-<ver>-Windows-x64.zip`** | `x86-64` (portable) | Older Windows CPUs without AVX2 |
-| **`Shamata-NNUE-<ver>-Linux-x64.tar.gz`** | `x86-64` / `x86-64-v3` | Linux GUIs, cutechess / fastchess, servers |
-| **`SHA256SUMS.txt`** | All packages | Checksum verification |
+| **`Shamata-NNUE-<ver>-Windows-x64-avx2.zip`** | `x86-64-v3` (AVX2, BMI2, FMA, POPCNT) | Most modern Windows PCs (recommended default) |
+| **`Shamata-NNUE-<ver>-Windows-x64-avx512.zip`** | `x86-64-v4` (AVX-512BW) | Zen 4 / Ice Lake+ high-end desktops |
+| **`Shamata-NNUE-<ver>-Windows-x64-v2.zip`** | `x86-64-v2` (SSE4.1) | Older Windows laptops & compatibility |
+| **`Shamata-NNUE-<ver>-Linux-x64-{v2,avx2,avx512}.tar.gz`** | `x86-64` Linux tiers | Linux GUIs, CCRL, OpenBench & Lichess bots |
+| **`Shamata-NNUE-<ver>-Linux-arm64-neon.tar.gz`** | `ARM64 NEON` | ARM servers, SBCs & Raspberry Pi 4+ |
+| **`Shamata-NNUE-<ver>-macOS-arm64-neon.tar.gz`** | `Apple Silicon NEON` | Apple M1 / M2 / M3 / M4 Macs |
+| **`SHA256SUMS.txt` & `sbom.spdx.json`** | All packages | Checksum & SPDX supply-chain verification |
 
 *Not sure which Windows package to pick? Choose **`avx2`** for almost any PC from the last 10 years, or the portable **`x64`** build for older hardware.*
 
@@ -105,6 +108,11 @@ All matches are recorded in [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md). Key mileston
 | **`0.3.0` (`2C`, `Hash=32`)** | **`0.2.1` (`gen11_c768`)** | **`5+0.05`** | **200** | **`+27.85 ± 36.64`** | **`LOS 93.4%`** | **LTC Blitz (`54.00%`, `2+0.02` `800g` `2C`: `+14.8`)** |
 | **`0.3.0-w4.4` (`damp_rule50`)** | **`0.3.0-v2-base`** | **`2+0.02`** | **1000** | **`+10.08 ± 16.44`** | **`LLR +0.68` (`88.55%`)** | **Wave 4 Kept (`0%` node bloat)** |
 | `0.3.0-HumanGM` (`Balanced`) | `0.3.0-Objective` | `5+0.05` | 400 | `-13.03 ± 26.46` | `LOS 16.6%` | **Fase 4.2 Pass** (zero collapse) |
+| **`1.0.0-p3-spsa-v1`** (OOS STC) | `PreSPSA` (`1.0.0-p1`) | `2+0.02` | 200 | **`+31.35 ± 37.50`** | **`LOS 95.1%`** | **SPSA STC Pass (`-15.7%` nodes)** |
+| **`1.0.0-p3-spsa-v1`** (OOS `60+0.6`) | `PreSPSA` (`1.0.0-p1`) | `60+0.6` | 16 | **`+65.92 ± 116.56`** | **`LOS 88.2%`** | **SPSA LTC Pass (`10+0.1`: `+6.95`)** |
+| **`1.0.0`** (CCRL `40/15` std) | `0.5.0` | `40/15` | 40 | **`+98.07 ± 79.77`** | **`LOS 99.5%`** | **CCRL Precheck (`0` forfeits/illegal)** |
+| **`1.0.0`** (CCRL `40/15` FRC) | `0.5.0` | `40/15` | 20 | **`+126.97 ± 85.04`** | **`LOS 100.0%`** | **Undefeated FRC (`+7 =13 -0`)** |
+| **`1.0.0`** (CCRL `40/4` HCE) | `shamata-0.20.0.exe` | `40/240` | 2 | **`2.0 / 2.0`** | **`100%`** | **Authentic `40/4` (`0` forfeits)** |
 
 ### Canonical 32-FEN Benchmark (`bench 9 1`, Release Build)
 
@@ -121,6 +129,8 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | **`0.2.1`** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,418,143`** | **`1,082`** | **`2,234,882`** | **Zero `Objective` node regression, `81/81` tests (default + `lichess`)** |
 | **`0.2.2`** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,455,541`** | **`1,157`** | **`2,122,334`** | **TT duplicate-skip + `qsearch`/`pvs` ext caps, `84/84` tests (default + `lichess`)** |
 | **`0.3.0`** | **`<embedded>` `gen13_v2.nnue` (AVX2)** | **`1,966,376`** | **`1,126`** | **`1,746,337`** | **`SHNN` v2 (`-19.9%` nodes), `damp_rule50`, Material-WDL, `SHAMATA_JSON 2.0`, `1.26×` vs scalar, `88/88` tests** |
+| **`0.5.0`** | **`<embedded>` `gen13_v2.nnue` (AVX2)** | **`1,966,376`** | **`1,162`** | **`1,692,234`** | **`DynamicContempt`, `Swindle`, Clock-Shark, `BookPersonality`, `UCI_Chess960`, `107/107` tests** |
+| **`1.0.0`** | **`<embedded>` `gen13_v2.nnue` (AVX2)** | **`1,656,929`** | **`1,189`** | **`1,393,548`** | **Multi-arch SIMD + SPSA (`-15.7%` nodes, idle `963 ms`/`1.72M`), `1.36×` vs scalar (`1,023k`), `bench 11 4` `3.95M nps`, `SHNN v3` runtime + streaming trainer** |
 
 ---
 
@@ -260,6 +270,8 @@ Shamata-NNUE/
 - [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md) — Canonical 32-FEN `bench 9 1` history
 - [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md) — Complete `fastchess` match & SPRT log
 - [`Docs/DEV_LOG.md`](Docs/DEV_LOG.md) — Chronological engineering decisions
+- [`Docs/ORIGINALITY.md`](Docs/ORIGINALITY.md) — `100%` originality & pure-RL training lineage dossier (CCRL/CEGT)
+- [`docs/index.html`](docs/index.html) — GitHub Pages product hub (*10-sec Tryout → 60-sec Install*)
 - [`CHANGELOG.md`](CHANGELOG.md) — Versioned release notes
 
 ---

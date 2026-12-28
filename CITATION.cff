@@ -5,9 +5,10 @@ type: software
 authors:
   - alias: Inectha
 repository-code: "https://github.com/Inectha/Shamata-NNUE"
-url: "https://github.com/Inectha/Shamata-GUI"
-license: GPL-3.0
-version: "0.5.0"
+url: "https://github.com/Inectha/Shamata"
+license: GPL-3.0-only
+version: "1.0.0"
+date-released: "2026-12-28"
 keywords:
   - chess-engine
   - rust

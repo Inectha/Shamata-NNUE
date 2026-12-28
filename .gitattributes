@@ -1,0 +1,7 @@
+# Enforce LF endings for shell scripts so Windows runners execute them cleanly in Git Bash.
+*.sh text eol=lf
+*.ps1 text eol=crlf
+# Binary neural network assets must never undergo line-ending conversion.
+*.nnue binary
+*.bullet binary
+*.bin binary
