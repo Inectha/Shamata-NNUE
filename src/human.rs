@@ -32,6 +32,9 @@ pub struct HumanConfig {
     pub broadcast_json: bool,
     pub emit_commentary: bool,
     pub human_pacing: bool,
+    pub dynamic_contempt: i32,
+    pub our_clock_ms: Option<u64>,
+    pub opp_clock_ms: Option<u64>,
 }
 
 impl Default for HumanConfig {
@@ -47,6 +50,9 @@ impl Default for HumanConfig {
             broadcast_json: false,
             emit_commentary: true,
             human_pacing: false,
+            dynamic_contempt: 0,
+            our_clock_ms: None,
+            opp_clock_ms: None,
         }
     }
 }
@@ -61,6 +67,20 @@ impl HumanConfig {
 
     pub fn wants_studio_telemetry(&self) -> bool {
         self.is_active() || self.broadcast_json
+    }
+
+    pub fn effective_dynamic_contempt(&self) -> i32 {
+        if self.is_active() {
+            if self.dynamic_contempt != 0 {
+                self.dynamic_contempt.clamp(-100, 100)
+            } else if self.style == "Attack" {
+                15
+            } else {
+                0
+            }
+        } else {
+            0
+        }
     }
 
     pub fn adjust_limits(&self, mut limits: SearchLimits) -> SearchLimits {
@@ -379,6 +399,7 @@ fn decide_human_move_inner(
         - if sharp_sparring { 20 } else { 0 })
     .max(50);
 
+    let clock_shark = is_clock_shark_active(config);
     let opp_pressure_factor_pct =
         match config.style.as_str() {
             "Attack" => 135,
@@ -389,10 +410,17 @@ fn decide_human_move_inner(
             40
         } else {
             0
-        };
+        } + if clock_shark { 35 } else { 0 };
+    let wdl_mat = board.wdl_material();
+    let eff_contempt = config.effective_dynamic_contempt();
 
     let top_obj_cp = result.pv_lines[0].score;
     let top_depth = result.pv_lines[0].depth;
+    let gm_band_cp = if (-250..=-60).contains(&top_obj_cp) {
+        22
+    } else {
+        GM_MAX_DROP_CP
+    };
     let allow_balanced_gm_swap =
         result.depth >= 8 || config.style != "Balanced" || config.sparring_focus != "Normal";
     let gm_tiebreak_active = !full_gm_strength
@@ -402,7 +430,7 @@ fn decide_human_move_inner(
             && result.pv_lines.len() >= 2
             && result.pv_lines[1].depth >= top_depth
             && top_obj_cp.abs() <= MATE_THRESHOLD
-            && (top_obj_cp - result.pv_lines[1].score) <= GM_MAX_DROP_CP);
+            && (top_obj_cp - result.pv_lines[1].score) <= gm_band_cp);
     let scramble_skip_probes = !config.broadcast_json
         && !live_update
         && result.move_budget_ms > 0
@@ -449,7 +477,7 @@ fn decide_human_move_inner(
             || (full_gm_strength
                 && !config.broadcast_json
                 && !live_update
-                && (!gm_tiebreak_active || (top_obj_cp - obj) > GM_MAX_DROP_CP));
+                && (!gm_tiebreak_active || (top_obj_cp - obj) > gm_band_cp));
         let distant_non_broadcast =
             full_gm_strength && !config.broadcast_json && (top_obj_cp - obj) > 60;
         let base_cap = result.depth.max(3);
@@ -559,6 +587,36 @@ fn decide_human_move_inner(
             0
         };
 
+        let swindle_cp = if config.is_active() && obj.abs() <= MATE_THRESHOLD {
+            compute_swindle_bonus_cp(top_obj_cp, obj, trades_queen, tension_cp, opp_gap)
+        } else {
+            0
+        };
+        let contempt_cp = if eff_contempt != 0 && obj.abs() <= MATE_THRESHOLD {
+            let cap_mat = board.mailbox[mv.to_sq() as usize].map_or(0u32, |(_, p)| match p {
+                Piece::Pawn => 1,
+                Piece::Knight | Piece::Bishop => 3,
+                Piece::Rook => 5,
+                Piece::Queen => 9,
+                Piece::King => 0,
+            });
+            let cand_mat = wdl_mat.saturating_sub(cap_mat).max(17);
+            let (_, draw_permille, _) = compute_objective_wdl_with_material(obj, cand_mat);
+            -((draw_permille as i32 * eff_contempt) / 1000)
+        } else {
+            0
+        };
+        let clock_shark_cp = if clock_shark && obj.abs() <= MATE_THRESHOLD {
+            (if trades_queen { -18 } else { 6 })
+                + if tension_cp == 0 {
+                    -8
+                } else {
+                    (tension_cp / 15).min(12)
+                }
+        } else {
+            0
+        };
+
         let practical_cp = if obj.abs() > MATE_THRESHOLD {
             obj
         } else {
@@ -566,6 +624,9 @@ fn decide_human_move_inner(
                 + opp_pressure_bonus
                 + conversion_bonus
                 + style_cp
+                + swindle_cp
+                + contempt_cp
+                + clock_shark_cp
         };
 
         let is_castle = mv.flag() == Move::FLAG_KING_CASTLE || mv.flag() == Move::FLAG_QUEEN_CASTLE;
@@ -655,7 +716,6 @@ fn decide_human_move_inner(
 
     let chosen_move = select_move(&reports, result.best_move, config, board.hash, live_update);
 
-    let wdl_mat = board.wdl_material();
     let obj_wdl = compute_objective_wdl_with_material(result.score, wdl_mat);
     let human_wdl =
         compute_human_wdl_with_material(result.score, wdl_mat, sharpness_score, effective_elo, tp);
@@ -676,6 +736,7 @@ fn decide_human_move_inner(
 
     if config.emit_commentary {
         emit_commentator_report(
+            board,
             config,
             result,
             &reports,
@@ -1014,6 +1075,36 @@ fn compute_style_bonus(
 /// Maximum centipawn concession allowed on full Super-GM strength (`!UCI_LimitStrength && TimePressure < 40`).
 pub const GM_MAX_DROP_CP: i32 = 12;
 
+/// Returns `true` when "Tijdnood-Haai" clock-aware pressure should activate (`opp < 20s`, `us >= 30s`).
+/// Always `false` in `Objective` mode.
+#[inline]
+pub fn is_clock_shark_active(config: &HumanConfig) -> bool {
+    config.is_active()
+        && config.our_clock_ms.is_some_and(|us| us >= 30_000)
+        && config.opp_clock_ms.is_some_and(|opp| opp < 20_000)
+}
+
+/// Practical swindle resistance bonus (cp) when worse (`-250..=-60 cp`) with a hard draw-rescue guard.
+/// Never allows abandoning a drawn/equal line (`top_obj_cp >= -25`) for a losing gamble (`<= -65 cp`).
+#[inline]
+pub fn compute_swindle_bonus_cp(
+    top_obj_cp: i32,
+    cand_obj_cp: i32,
+    trades_queen: bool,
+    tension_cp: i32,
+    opp_gap: i32,
+) -> i32 {
+    if top_obj_cp >= -25 && cand_obj_cp <= -65 {
+        return -120;
+    }
+    if (-250..=-60).contains(&top_obj_cp) && top_obj_cp - cand_obj_cp <= 35 {
+        let keep_q = if !trades_queen { 14 } else { -12 };
+        keep_q + (tension_cp.max(0) / 10).min(18) + (opp_gap.max(0) / 10).min(20)
+    } else {
+        0
+    }
+}
+
 /// Root-only `Eval-Jitter` amplitude (cp) for realistic positional inaccuracies under `UCI_LimitStrength`.
 /// Strictly zero at GM strength (`elo >= 2450`).
 #[inline]
@@ -1193,8 +1284,14 @@ pub fn select_move_seeded(
             if alt.objective_cp.abs() > MATE_THRESHOLD {
                 continue;
             }
+            // Hard draw-rescue guard: never swap a drawn/equal move for a clearly worse gamble.
+            if obj_best.objective_cp >= -25 && alt.objective_cp <= -65 {
+                continue;
+            }
+            let in_swindle_zone = (-250..=-60).contains(&obj_best.objective_cp);
+            let max_gm_drop = if in_swindle_zone { 22 } else { GM_MAX_DROP_CP };
             let obj_drop = obj_best.objective_cp - alt.objective_cp;
-            if obj_drop > GM_MAX_DROP_CP {
+            if obj_drop > max_gm_drop {
                 continue;
             }
             if obj_best.objective_cp >= 200 && alt.objective_cp < 185 {
@@ -1212,6 +1309,10 @@ pub fn select_move_seeded(
             let keeps_stronger_pressure = alt.opp_only_move_gap >= obj_best.opp_only_move_gap + 70
                 && alt.opp_only_move_gap >= 105
                 && alt.fragility_score <= obj_best.fragility_score + 10;
+            let swindle_resistance = in_swindle_zone
+                && ((!alt.trades_queen && obj_best.trades_queen)
+                    || alt.tension_cp >= obj_best.tension_cp + 35
+                    || alt.opp_only_move_gap >= obj_best.opp_only_move_gap + 50);
             let clean_winning_conversion = obj_best.objective_cp >= 200
                 && (alt.risk_score + 12 <= obj_best.risk_score
                     || (alt.trades_queen
@@ -1223,11 +1324,22 @@ pub fn select_move_seeded(
                 || config.sparring_focus != "Normal")
                 && alt.style_cp >= obj_best.style_cp + 15
                 && alt.fragility_score <= obj_best.fragility_score + 12;
+            let clock_shark_pressure = is_clock_shark_active(config)
+                && ((!alt.trades_queen && obj_best.trades_queen)
+                    || alt.tension_cp >= obj_best.tension_cp + 30)
+                && alt.fragility_score <= obj_best.fragility_score + 10;
+            let contempt_play = config.effective_dynamic_contempt() > 0
+                && !alt.trades_queen
+                && obj_best.trades_queen
+                && alt.fragility_score <= obj_best.fragility_score + 10;
 
             if healthier_robustness
                 || keeps_stronger_pressure
+                || swindle_resistance
                 || clean_winning_conversion
                 || explicit_style_theme
+                || clock_shark_pressure
+                || contempt_play
             {
                 return alt.mv;
             }
@@ -1454,6 +1566,7 @@ fn escape_json_str(s: &str) -> String {
 }
 
 fn build_studio_headline(
+    board: Option<&Board>,
     config: &HumanConfig,
     raw: &SearchResult,
     reports: &[CandidateReport],
@@ -1461,8 +1574,15 @@ fn build_studio_headline(
     sharpness: i32,
 ) -> String {
     let sl = sharpness_label(sharpness);
-    let eng_uci = raw.best_move.to_uci();
-    let ch_uci = chosen.to_uci();
+    let fmt_mv = |m: Move| -> String {
+        if let Some(b) = board {
+            b.move_to_uci(m)
+        } else {
+            m.to_uci()
+        }
+    };
+    let eng_uci = fmt_mv(raw.best_move);
+    let ch_uci = fmt_mv(chosen);
     let chosen_rep = reports
         .iter()
         .find(|r| r.mv == chosen)
@@ -1501,6 +1621,7 @@ pub fn format_shamata_json(
 ) -> String {
     let net = active_network();
     format_shamata_json_with_net(
+        None,
         config,
         raw,
         reports,
@@ -1517,6 +1638,7 @@ pub fn format_shamata_json(
 
 #[allow(clippy::too_many_arguments)]
 fn format_shamata_json_with_net(
+    board: Option<&Board>,
     config: &HumanConfig,
     raw: &SearchResult,
     reports: &[CandidateReport],
@@ -1529,6 +1651,13 @@ fn format_shamata_json_with_net(
     threat_move: Option<Move>,
     piece_eval: &[crate::nnue::PieceAttribution],
 ) -> String {
+    let fmt_mv = |m: Move| -> String {
+        if let Some(b) = board {
+            b.move_to_uci(m)
+        } else {
+            m.to_uci()
+        }
+    };
     let cands: Vec<String> = reports
         .iter()
         .take(6)
@@ -1541,13 +1670,13 @@ fn format_shamata_json_with_net(
                     l.pv.iter()
                         .take(8)
                         .filter(|&&m| m != Move::NONE)
-                        .map(|m| format!("\"{}\"", m.to_uci()))
+                        .map(|m| format!("\"{}\"", fmt_mv(*m)))
                         .collect()
                 })
                 .unwrap_or_default();
             format!(
                 "{{\"move\":\"{}\",\"depth\":{},\"obj_cp\":{},\"practical_cp\":{},\"risk\":{},\"risk_tier\":\"{}\",\"fragility\":{},\"volatility_cp\":{},\"depth_jump\":{},\"own_gap\":{},\"opp_gap\":{},\"tension_cp\":{},\"root_nodes\":{},\"trades_queen\":{},\"computer_move\":{},\"theme\":\"{}\",\"pv\":[{}],\"reason\":\"{}\"}}",
-                r.mv.to_uci(),
+                fmt_mv(r.mv),
                 r.depth,
                 r.objective_cp,
                 r.practical_cp,
@@ -1569,9 +1698,9 @@ fn format_shamata_json_with_net(
         })
         .collect();
     let nps = (raw.nodes.saturating_mul(1000)) / raw.time_ms.max(1);
-    let headline = build_studio_headline(config, raw, reports, chosen, sharpness);
+    let headline = build_studio_headline(board, config, raw, reports, chosen, sharpness);
     let threat_json = match threat_move {
-        Some(m) => format!("\"{}\"", m.to_uci()),
+        Some(m) => format!("\"{}\"", fmt_mv(m)),
         None => "null".to_string(),
     };
     let piece_eval_json: Vec<String> = piece_eval
@@ -1616,8 +1745,8 @@ fn format_shamata_json_with_net(
         human_wdl.0,
         human_wdl.1,
         human_wdl.2,
-        raw.best_move.to_uci(),
-        chosen.to_uci(),
+        fmt_mv(raw.best_move),
+        fmt_mv(chosen),
         config.human_mode,
         escape_json_str(&config.style),
         config.time_pressure,
@@ -1637,6 +1766,7 @@ fn format_shamata_json_with_net(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_commentator_report(
+    board: &Board,
     config: &HumanConfig,
     raw: &SearchResult,
     reports: &[CandidateReport],
@@ -1692,7 +1822,7 @@ fn emit_commentator_report(
         };
         println!(
             "info string   Candidate {} | Obj: {} | Practical: {} | Risk: {} ({}) | Fragility: {} | Vol: {}cp | OwnGap: {}cp | OppGap: {}cp | Why: {}{}{}",
-            r.mv.to_uci(),
+            board.move_to_uci(r.mv),
             fmt_cp(r.objective_cp),
             fmt_cp(r.practical_cp),
             r.risk_score,
@@ -1711,8 +1841,8 @@ fn emit_commentator_report(
     if !config.is_active() {
         println!(
             "info string Shamata Studio (Objective): playing {} | HumanGM recommendation: {}",
-            obj_best.to_uci(),
-            chosen.to_uci()
+            board.move_to_uci(obj_best),
+            board.move_to_uci(chosen)
         );
     } else if chosen != obj_best {
         if let (Some(ch), Some(ob)) = (
@@ -1721,9 +1851,9 @@ fn emit_commentator_report(
         ) {
             println!(
                 "info string Shamata Choice: {} (Practical {}) preferred over engine move {} (Obj {}, Fragility {})",
-                chosen.to_uci(),
+                board.move_to_uci(chosen),
                 fmt_cp(ch.practical_cp),
-                obj_best.to_uci(),
+                board.move_to_uci(obj_best),
                 fmt_cp(ob.objective_cp),
                 ob.fragility_score
             );
@@ -1735,13 +1865,14 @@ fn emit_commentator_report(
     {
         println!(
             "info string Shamata Choice: {} - Objective top move is also practically sound (Risk: {})",
-            chosen.to_uci(),
+            board.move_to_uci(chosen),
             risk_label(ch.risk_score)
         );
     }
 
     if config.broadcast_json {
         let json = format_shamata_json_with_net(
+            Some(board),
             config,
             raw,
             reports,
@@ -2221,6 +2352,7 @@ mod tests {
         let dec = decide_human_move(&mut board, &res, &tt, &cfg, false);
 
         let json = format_shamata_json_with_net(
+            Some(&board),
             &cfg,
             &res,
             &dec.candidates,
@@ -2891,5 +3023,164 @@ mod tests {
         // Active softmax sampling at Elo-2200
         assert!(elo_temperature(2200) >= 5.0);
         assert!(elo_max_drop_cp(2200) >= 25);
+    }
+
+    #[test]
+    fn swindle_draw_rescue_guard_dynamic_contempt_and_clock_shark() {
+        // Hard draw-rescue guard blocks trading a drawn move (-10) for a losing gamble (-90)
+        assert_eq!(compute_swindle_bonus_cp(-10, -90, false, 150, 120), -120);
+        // Active swindle zone (-250..=-60): keeping queens + tension earns positive bonus
+        let b_keep = compute_swindle_bonus_cp(-130, -145, false, 120, 80);
+        let b_trade = compute_swindle_bonus_cp(-130, -130, true, 0, 0);
+        assert!(b_keep > 25 && b_trade < 0);
+        // Outside swindle zone: 0
+        assert_eq!(compute_swindle_bonus_cp(80, 75, false, 120, 80), 0);
+
+        // Clock-Aware Pressure ("Tijdnood-Haai") requires active HumanMode, opp < 20s, us >= 30s
+        let mut cfg = HumanConfig {
+            human_mode: false,
+            our_clock_ms: Some(60_000),
+            opp_clock_ms: Some(10_000),
+            dynamic_contempt: 25,
+            ..Default::default()
+        };
+        assert!(!is_clock_shark_active(&cfg));
+        cfg.human_mode = true;
+        assert!(is_clock_shark_active(&cfg));
+        cfg.our_clock_ms = Some(25_000);
+        assert!(!is_clock_shark_active(&cfg));
+        cfg.our_clock_ms = Some(60_000);
+        cfg.opp_clock_ms = Some(25_000);
+        assert!(!is_clock_shark_active(&cfg));
+
+        // In full-strength GM swindle zone, allows up to 22 cp drop to keep queens & pressure
+        let mv_trade = Move::new(3, 19, Move::FLAG_CAPTURE);
+        let mv_keep = Move::new(3, 27, Move::FLAG_QUIET);
+        let r_trade = CandidateReport {
+            mv: mv_trade,
+            depth: 10,
+            objective_cp: -120,
+            practical_cp: -135,
+            risk_score: 20,
+            fragility_score: 15,
+            volatility_cp: 4,
+            depth_jump_cp: 0,
+            own_only_move_gap: 10,
+            opp_only_move_gap: 10,
+            tension_cp: 10,
+            style_cp: 0,
+            root_nodes: 5_000,
+            trades_queen: true,
+            is_computer_move: false,
+            theme: "queen_trade",
+            reason: "Trade".to_string(),
+        };
+        let r_keep = CandidateReport {
+            mv: mv_keep,
+            depth: 10,
+            objective_cp: -138, // 18 cp drop (> 12 normal, <= 22 swindle)
+            practical_cp: -110,
+            risk_score: 25,
+            fragility_score: 15,
+            volatility_cp: 5,
+            depth_jump_cp: 0,
+            own_only_move_gap: 10,
+            opp_only_move_gap: 80,
+            tension_cp: 80,
+            style_cp: 0,
+            root_nodes: 4_000,
+            trades_queen: false,
+            is_computer_move: false,
+            theme: "tactical_complication",
+            reason: "Keep tension".to_string(),
+        };
+        assert_eq!(
+            select_move(&[r_keep.clone(), r_trade.clone()], mv_trade, &cfg, 7, false),
+            mv_keep
+        );
+
+        // Draw-rescue guard in select_move_seeded: never drop -10 cp for -90 cp even if practical_cp higher
+        let r_draw = CandidateReport {
+            objective_cp: -10,
+            practical_cp: -10,
+            ..r_trade
+        };
+        let r_gamble = CandidateReport {
+            objective_cp: -90,
+            practical_cp: 50,
+            ..r_keep
+        };
+        assert_eq!(
+            select_move(&[r_gamble, r_draw], mv_trade, &cfg, 7, false),
+            mv_trade
+        );
+    }
+
+    #[test]
+    fn chess960_headline_uses_kxr_wire_format_and_not_g1g1() {
+        crate::attacks::init_attacks();
+        let mut board = Board::from_fen("5k2/4pppp/8/8/8/8/5PPP/6KR w H - 0 1").unwrap();
+        let castle = board.parse_uci_move("g1h1").expect("g1h1 castle");
+        let cfg = HumanConfig::default();
+        let raw = SearchResult {
+            best_move: castle,
+            score: 10,
+            depth: 6,
+            seldepth: 6,
+            nodes: 500,
+            time_ms: 10,
+            pv_lines: vec![crate::search::PvLine {
+                mv: castle,
+                score: 10,
+                depth: 6,
+                pv: vec![castle],
+            }],
+            shallow_scores: Vec::new(),
+            root_nodes: vec![(castle, 500)],
+            depth_scores: vec![(castle, vec![10])],
+            tb_hit: false,
+            move_budget_ms: 0,
+            ponder_hit: false,
+        };
+        let rep = CandidateReport {
+            mv: castle,
+            depth: 6,
+            objective_cp: 10,
+            practical_cp: 10,
+            risk_score: 5,
+            fragility_score: 0,
+            volatility_cp: 0,
+            depth_jump_cp: 0,
+            own_only_move_gap: 0,
+            opp_only_move_gap: 0,
+            tension_cp: 0,
+            style_cp: 0,
+            root_nodes: 500,
+            trades_queen: false,
+            is_computer_move: false,
+            theme: "quiet",
+            reason: "Objective top move".to_string(),
+        };
+        let json = format_shamata_json_with_net(
+            Some(&board),
+            &cfg,
+            &raw,
+            &[rep],
+            castle,
+            10,
+            (500, 0, 500),
+            (500, 0, 500),
+            false,
+            "gen13-v2-58m",
+            None,
+            &[],
+        );
+        assert!(json.contains("\"engine_move\":\"g1h1\""), "{json}");
+        assert!(json.contains("\"human_move\":\"g1h1\""), "{json}");
+        assert!(
+            !json.contains("g1g1"),
+            "headline leaked internal g1g1: {json}"
+        );
+        assert!(json.contains("g1h1"), "{json}");
     }
 }

@@ -103,6 +103,14 @@ impl Move {
     }
 
     #[inline(always)]
+    pub const fn is_castle(self) -> bool {
+        matches!(
+            self.flag(),
+            Self::FLAG_KING_CASTLE | Self::FLAG_QUEEN_CASTLE
+        )
+    }
+
+    #[inline(always)]
     pub const fn is_promotion(self) -> bool {
         (self.flag() & 0x8) != 0
     }

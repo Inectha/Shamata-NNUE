@@ -233,38 +233,18 @@ pub fn generate_pseudo_legal(board: &Board, moves: &mut MoveList) {
     );
 
     if us == Color::White {
-        if (board.castling & CASTLE_WK) != 0
-            && (all_occ & (bit(5) | bit(6))) == 0
-            && !board.is_square_attacked(4, them)
-            && !board.is_square_attacked(5, them)
-            && !board.is_square_attacked(6, them)
-        {
-            moves.push(Move::new(4, 6, Move::FLAG_KING_CASTLE));
+        if let Some(mv) = can_castle(board, Color::White, true) {
+            moves.push(mv);
         }
-        if (board.castling & CASTLE_WQ) != 0
-            && (all_occ & (bit(1) | bit(2) | bit(3))) == 0
-            && !board.is_square_attacked(4, them)
-            && !board.is_square_attacked(3, them)
-            && !board.is_square_attacked(2, them)
-        {
-            moves.push(Move::new(4, 2, Move::FLAG_QUEEN_CASTLE));
+        if let Some(mv) = can_castle(board, Color::White, false) {
+            moves.push(mv);
         }
     } else {
-        if (board.castling & CASTLE_BK) != 0
-            && (all_occ & (bit(61) | bit(62))) == 0
-            && !board.is_square_attacked(60, them)
-            && !board.is_square_attacked(61, them)
-            && !board.is_square_attacked(62, them)
-        {
-            moves.push(Move::new(60, 62, Move::FLAG_KING_CASTLE));
+        if let Some(mv) = can_castle(board, Color::Black, true) {
+            moves.push(mv);
         }
-        if (board.castling & CASTLE_BQ) != 0
-            && (all_occ & (bit(57) | bit(58) | bit(59))) == 0
-            && !board.is_square_attacked(60, them)
-            && !board.is_square_attacked(59, them)
-            && !board.is_square_attacked(58, them)
-        {
-            moves.push(Move::new(60, 58, Move::FLAG_QUEEN_CASTLE));
+        if let Some(mv) = can_castle(board, Color::Black, false) {
+            moves.push(mv);
         }
     }
 }
@@ -560,7 +540,6 @@ pub fn generate_tactical_all(board: &Board, moves: &mut MoveList) {
 pub fn generate_quiets(board: &Board, moves: &mut MoveList) {
     moves.clear();
     let us = board.side;
-    let them = us.opposite();
     let all_occ = board.all_occupied;
     let empty = !all_occ;
 
@@ -639,40 +618,98 @@ pub fn generate_quiets(board: &Board, moves: &mut MoveList) {
     }
 
     if us == Color::White {
-        if (board.castling & CASTLE_WK) != 0
-            && (all_occ & (bit(5) | bit(6))) == 0
-            && !board.is_square_attacked(4, them)
-            && !board.is_square_attacked(5, them)
-            && !board.is_square_attacked(6, them)
-        {
-            moves.push(Move::new(4, 6, Move::FLAG_KING_CASTLE));
+        if let Some(mv) = can_castle(board, Color::White, true) {
+            moves.push(mv);
         }
-        if (board.castling & CASTLE_WQ) != 0
-            && (all_occ & (bit(1) | bit(2) | bit(3))) == 0
-            && !board.is_square_attacked(4, them)
-            && !board.is_square_attacked(3, them)
-            && !board.is_square_attacked(2, them)
-        {
-            moves.push(Move::new(4, 2, Move::FLAG_QUEEN_CASTLE));
+        if let Some(mv) = can_castle(board, Color::White, false) {
+            moves.push(mv);
         }
     } else {
-        if (board.castling & CASTLE_BK) != 0
-            && (all_occ & (bit(61) | bit(62))) == 0
-            && !board.is_square_attacked(60, them)
-            && !board.is_square_attacked(61, them)
-            && !board.is_square_attacked(62, them)
-        {
-            moves.push(Move::new(60, 62, Move::FLAG_KING_CASTLE));
+        if let Some(mv) = can_castle(board, Color::Black, true) {
+            moves.push(mv);
         }
-        if (board.castling & CASTLE_BQ) != 0
-            && (all_occ & (bit(57) | bit(58) | bit(59))) == 0
-            && !board.is_square_attacked(60, them)
-            && !board.is_square_attacked(59, them)
-            && !board.is_square_attacked(58, them)
-        {
-            moves.push(Move::new(60, 58, Move::FLAG_QUEEN_CASTLE));
+        if let Some(mv) = can_castle(board, Color::Black, false) {
+            moves.push(mv);
         }
     }
+}
+
+/// Validates and returns the castling `Move` for standard and Chess960/Freestyle Chess.
+/// Handles king-stay, rook-stay, swap, and all path/attack checks uniformly.
+#[inline]
+pub fn can_castle(board: &Board, us: Color, king_side: bool) -> Option<Move> {
+    let (right_bit, rook_sq, back_rank, k_to, r_to, flag) = match (us, king_side) {
+        (Color::White, true) => (
+            CASTLE_WK,
+            board.castle_rooks[0],
+            0u8,
+            6u8,
+            5u8,
+            Move::FLAG_KING_CASTLE,
+        ),
+        (Color::White, false) => (
+            CASTLE_WQ,
+            board.castle_rooks[1],
+            0u8,
+            2u8,
+            3u8,
+            Move::FLAG_QUEEN_CASTLE,
+        ),
+        (Color::Black, true) => (
+            CASTLE_BK,
+            board.castle_rooks[2],
+            7u8,
+            62u8,
+            61u8,
+            Move::FLAG_KING_CASTLE,
+        ),
+        (Color::Black, false) => (
+            CASTLE_BQ,
+            board.castle_rooks[3],
+            7u8,
+            58u8,
+            59u8,
+            Move::FLAG_QUEEN_CASTLE,
+        ),
+    };
+    if (board.castling & right_bit) == 0 {
+        return None;
+    }
+    let k_from = board.king_square(us);
+    if !board.chess960 && k_from != if us == Color::White { 4 } else { 60 } {
+        return None;
+    }
+    if k_from / 8 != back_rank
+        || rook_sq / 8 != back_rank
+        || board.mailbox[rook_sq as usize] != Some((us, Piece::Rook))
+    {
+        return None;
+    }
+
+    let k_lo = k_from.min(k_to);
+    let k_hi = k_from.max(k_to);
+    let r_lo = rook_sq.min(r_to);
+    let r_hi = rook_sq.max(r_to);
+
+    let mut path = 0u64;
+    for sq in k_lo..=k_hi {
+        path |= bit(sq);
+    }
+    for sq in r_lo..=r_hi {
+        path |= bit(sq);
+    }
+    let occ_without_pair = board.all_occupied & !(bit(k_from) | bit(rook_sq));
+    if (occ_without_pair & path) != 0 {
+        return None;
+    }
+
+    let them = us.opposite();
+    for sq in k_lo..=k_hi {
+        if board.is_square_attacked(sq, them) {
+            return None;
+        }
+    }
+    Some(Move::new(k_from, k_to, flag))
 }
 
 /// Validates whether a move (e.g. from the Transposition Table) is pseudo-legal on `board`.
@@ -680,12 +717,18 @@ pub fn is_pseudo_legal(board: &Board, mv: Move) -> bool {
     if mv == Move::NONE {
         return false;
     }
+    let us = board.side;
+    // Handle castling BEFORE `from == to` and `mailbox[to].is_some()` so Chess960
+    // king-stay (`g1g1`) and rook-swap (`d1c1`) castling validate cleanly.
+    if mv.is_castle() {
+        let ks = mv.flag() == Move::FLAG_KING_CASTLE;
+        return can_castle(board, us, ks) == Some(mv);
+    }
     let from = mv.from_sq();
     let to = mv.to_sq();
     if from == to {
         return false;
     }
-    let us = board.side;
     let them = us.opposite();
     let Some((c, piece)) = board.mailbox[from as usize] else {
         return false;
@@ -750,48 +793,8 @@ pub fn is_pseudo_legal(board: &Board, mv: Move) -> bool {
                 && (queen_attacks(from, board.all_occupied) & bit(to)) != 0
         }
         Piece::King => {
-            if flag == Move::FLAG_KING_CASTLE {
-                let all_occ = board.all_occupied;
-                if us == Color::White {
-                    from == 4
-                        && to == 6
-                        && (board.castling & CASTLE_WK) != 0
-                        && (all_occ & (bit(5) | bit(6))) == 0
-                        && !board.is_square_attacked(4, them)
-                        && !board.is_square_attacked(5, them)
-                        && !board.is_square_attacked(6, them)
-                } else {
-                    from == 60
-                        && to == 62
-                        && (board.castling & CASTLE_BK) != 0
-                        && (all_occ & (bit(61) | bit(62))) == 0
-                        && !board.is_square_attacked(60, them)
-                        && !board.is_square_attacked(61, them)
-                        && !board.is_square_attacked(62, them)
-                }
-            } else if flag == Move::FLAG_QUEEN_CASTLE {
-                let all_occ = board.all_occupied;
-                if us == Color::White {
-                    from == 4
-                        && to == 2
-                        && (board.castling & CASTLE_WQ) != 0
-                        && (all_occ & (bit(1) | bit(2) | bit(3))) == 0
-                        && !board.is_square_attacked(4, them)
-                        && !board.is_square_attacked(3, them)
-                        && !board.is_square_attacked(2, them)
-                } else {
-                    from == 60
-                        && to == 58
-                        && (board.castling & CASTLE_BQ) != 0
-                        && (all_occ & (bit(57) | bit(58) | bit(59))) == 0
-                        && !board.is_square_attacked(60, them)
-                        && !board.is_square_attacked(59, them)
-                        && !board.is_square_attacked(58, them)
-                }
-            } else {
-                (flag == Move::FLAG_QUIET || flag == Move::FLAG_CAPTURE)
-                    && (KING_ATTACKS[from as usize] & bit(to)) != 0
-            }
+            (flag == Move::FLAG_QUIET || flag == Move::FLAG_CAPTURE)
+                && (KING_ATTACKS[from as usize] & bit(to)) != 0
         }
     }
 }
@@ -923,5 +926,45 @@ mod tests {
         assert!(board.make_move(king_cap).is_none());
         assert_eq!(board.hash, hash_before);
         assert_eq!(board.king_square(Color::Black), 54);
+    }
+
+    #[test]
+    fn chess960_perft_and_castle_non_capture_invariants() {
+        crate::attacks::init_attacks();
+        // Position #518 matches standard chess perft(3) == 8902.
+        let mut start518 = Board::from_fen(&Board::scharnagl_fen(518)).unwrap();
+        assert!(start518.chess960);
+        assert_eq!(perft(&mut start518, 3), 8902);
+
+        // King-stay (g1h1), rook-stay (e1f1), swap (d1c1), and corner (b1a1) castling cases.
+        let cases = [
+            ("4k3/8/8/8/8/8/8/6KR w H - 0 1", "g1h1"),
+            ("4k3/8/8/8/8/8/8/4KR2 w F - 0 1", "e1f1"),
+            ("4k3/8/8/8/8/8/8/2RK4 w C - 0 1", "d1c1"),
+            ("4k3/8/8/8/8/8/8/RK6 w A - 0 1", "b1a1"),
+        ];
+        for (fen, expected_uci) in cases {
+            let mut b = Board::from_fen(fen).unwrap();
+            assert!(b.chess960);
+            let legal = generate_legal_moves(&mut b);
+            let castle_mv = legal
+                .iter()
+                .copied()
+                .find(|m| m.is_castle())
+                .unwrap_or_else(|| panic!("expected castling move on {fen}"));
+            assert_eq!(b.move_to_uci(castle_mv), expected_uci);
+            assert!(!castle_mv.is_capture());
+            assert!(is_pseudo_legal(&b, castle_mv));
+            assert!(crate::see::see_ge(&b, castle_mv, 0));
+            assert!(!crate::see::see_ge(&b, castle_mv, 1));
+
+            let mut tact = MoveList::new();
+            generate_tactical(&b, &mut tact);
+            assert!(!tact.as_slice().contains(&castle_mv));
+
+            let mut tact_all = MoveList::new();
+            generate_tactical_all(&b, &mut tact_all);
+            assert!(!tact_all.as_slice().contains(&castle_mv));
+        }
     }
 }

@@ -36,6 +36,7 @@ Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.
 | 2026-12-27 | **`0.3.0-w4-final`** | NNUE `SHNN` v2 **`<embedded>` (`gen13_v2`) + `damp_rule50`** | **`1966376`** | 1880 | 1045944 | Wave 4 final (`damp_rule50` `halfmove>=24`, max `25%`: **`+10.08 ± 16.44 Elo`**, `LOS 88.55%`, `1000g`): exact `0%` node-bloat op `bench 9 1`; `74/74` base tests groen (`0` warnings; audit-timing na compile) |
 | 2026-12-27 | **`0.3.0` (GA)** | NNUE `SHNN` v2 **`<embedded>` (`gen13_v2`, `58.37M`)** | **`1966376`** | **1126** | **1746337** | Schone idle GA-meting (`release/shamata-0.3.0.exe`): `damp_rule50` + materiaal-WDL + `SHAMATA_JSON 2.0` + `P1` `Board::from_fen`; **`88/88` tests incl. `lichess` + `67/67` `scalar-nnue` groen (`0` warnings)** |
 | 2026-12-28 | **`0.4.0` (GA)** | NNUE `SHNN` v2 **`<embedded>` (`gen13_v2`, `58.37M`)** | **`1966376`** | **1138** | **1727922** | `SHAMATA_JSON` v2 + `piece_eval` + `HumanPacing` + `Eval-Jitter`/`DiscoveryDepth` + Lichess Adaptive Casual: bit-identiek aan `scalar-nnue` (`1,462 ms`, `1,344,990 nps`, `1.28×`), **`97/97` tests + `74/74` `scalar-nnue` groen (`0` warnings)** |
+| 2026-12-28 | **`0.5.0` (GA)** | NNUE `SHNN` v2 **`<embedded>` (`gen13_v2`, `58.37M`)** | **`1966376`** | **1162** | **1692234** | `DynamicContempt` + `Swindle` + Clock-Shark + `BookPersonality` + **`UCI_Chess960`** + `BulletRecord.extra` + L3 audit (`4× P1`, `4× P2`): bit-identiek aan `scalar-nnue` (`1,430 ms`, `1,375,088 nps`, `1.23×`), **`107/107` tests + `82/82` `scalar-nnue` groen (`0` warnings)** |
 
 *(Historische 6-FEN `bench 7 1` vóór audit-opschoning: `156565` nodes in `90 ms`, `1739611 nps`.)*
 
@@ -49,3 +50,5 @@ Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.
 | 2026-12-27 | `0.3.0-fase2` (`SHNN` v2 `gen13_v2`) | AVX2 (standaard) | 1583233 | 1.22x (exact `1966376` nodes) |
 | 2026-12-27 | `0.3.0` GA (`SHNN` v2 `gen13_v2`) | Scalar (`--features scalar-nnue`) | 1387703 | 1.00x (exact `1966376` nodes) |
 | 2026-12-27 | `0.3.0` GA (`SHNN` v2 `gen13_v2`) | AVX2 (standaard) | 1746337 | 1.26x (exact `1966376` nodes) |
+| 2026-12-28 | `0.5.0` GA (`SHNN` v2 `gen13_v2`) | Scalar (`--features scalar-nnue`) | 1375088 | 1.00x (exact `1966376` nodes) |
+| 2026-12-28 | `0.5.0` GA (`SHNN` v2 `gen13_v2`) | AVX2 (standaard) | 1692234 | 1.23x (exact `1966376` nodes) |

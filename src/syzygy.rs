@@ -40,7 +40,12 @@ impl SyzygyTablebase {
 
     fn to_shakmaty(board: &Board) -> Option<Chess> {
         let fen: Fen = board.to_fen().parse().ok()?;
-        fen.into_position(CastlingMode::Standard).ok()
+        let mode = if board.chess960 {
+            CastlingMode::Chess960
+        } else {
+            CastlingMode::Standard
+        };
+        fen.into_position(mode).ok()
     }
 
     /// Probes Syzygy WDL tables inside search (fast path: only when pieces <= max_pieces, no castling, halfmove == 0).
@@ -89,7 +94,12 @@ impl SyzygyTablebase {
         }
         let pos = Self::to_shakmaty(board)?;
         let (smv, dtz) = self.tables.best_move(&pos).ok()??;
-        let uci = smv.to_uci(CastlingMode::Standard).to_string();
+        let mode = if board.chess960 {
+            CastlingMode::Chess960
+        } else {
+            CastlingMode::Standard
+        };
+        let uci = smv.to_uci(mode).to_string();
         let mv = board.parse_uci_move(&uci)?;
         // `best_move` returns DTZ from the opponent's perspective after the move, so negate for side-to-move
         let dtz_val = -dtz.ignore_rounding().0;

@@ -207,3 +207,23 @@ Payload (LE `i16`, vanaf offset `64`):
 - Bevriest `output_bucket = output_bucket(board.all_occupied.count_ones())` op de actuele stelling.
 - Voor elk niet-koningstuk op het bord wordt de feature-bijdrage vanuit beide perspectieven uit de root-accumulator afgetrokken (`acc - W[feat_w/feat_b]`), gescoord met de bevroren `output_bucket`, en gerapporteerd als `delta_cp = base_cp - without_piece_cp` (STM-perspectief), gesorteerd op `|delta_cp|` aflopend.
 - Beschikbaar via CLI `shamata eval [FEN]` en als top-8 `piece_eval`-array in niet-live `SHAMATA_JSON` (`schema_version = 2`).
+
+---
+
+## 8. Bevroren 32-Byte `BulletRecord` Datagen-Contract (vanaf `0.5.0`)
+Alle binary training-shards geproduceerd door `datagen` (`src/bin/datagen.rs`) gebruiken een vast 32-byte `#[repr(C)]` `BulletRecord`-formaat dat compatibel is met `bulletformat` / `tools/train_gpu.py`:
+
+| Offset | Grootte | Type | Veld | Betekenis |
+|--------|---------|------|------|-----------|
+| `0` | `8 B` | `u64` | `occ` | STM-relatieve bezettingsbitboard (`sq ^ flip`) |
+| `8` | `16 B` | `[u8; 16]` | `pcs` | 4-bit piece-nibbles `(rel_color << 3) \| piece_type` in oplopende bitvolgorde van `occ` |
+| `24` | `2 B` | `i16` | `score` | Zoekscore in centipawns (STM-perspectief) |
+| `26` | `1 B` | `u8` | `result` | Spelresultaat voor STM (`0` = verlies, `1` = remise, `2` = winst) |
+| `27` | `1 B` | `u8` | `ksq` | STM koningveld (`^ flip`) |
+| `28` | `1 B` | `u8` | `opp_ksq` | Tegenstander koningveld (`^ flip`) |
+| `29` | `1 B` | `u8` | `extra[0]` | `halfmove` klok (geclampt `0..=255`) |
+| `30` | `1 B` | `u8` | `extra[1]` | `sharpness_u8 = (\|score_stm - static_stm\| / 4).clamp(0, 255)` |
+| `31` | `1 B` | `u8` | `extra[2]` | `frc_flag` (`0` = standaard schaak, `1` = Chess960 / Fischer Random) |
+
+- **Invariante:** `std::mem::size_of::<BulletRecord>() == 32`. Bestaande v1/v2 `SHNN`-trainers blijven volledig achterwaarts compatibel omdat `extra[0..3]` geen invloed heeft op de 29-byte kernvelden.
+

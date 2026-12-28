@@ -20,7 +20,9 @@ pub const CASTLE_WQ: u8 = 2;
 pub const CASTLE_BK: u8 = 4;
 pub const CASTLE_BQ: u8 = 8;
 
-const CASTLING_MASK: [u8; 64] = {
+const STD_CASTLE_ROOKS: [u8; 4] = [7, 0, 63, 56];
+
+const STD_CASTLING_MASK: [u8; 64] = {
     let mut m = [0x0Fu8; 64];
     m[0] &= !CASTLE_WQ; // a1
     m[4] &= !(CASTLE_WK | CASTLE_WQ); // e1
@@ -54,6 +56,9 @@ pub struct Board {
     pub hash: u64,
     pub phase: i32,
     pub history: Vec<u64>,
+    pub chess960: bool,
+    pub castle_rooks: [u8; 4],
+    pub castling_mask: [u8; 64],
 }
 
 impl Board {
@@ -73,6 +78,9 @@ impl Board {
             hash: 0,
             phase: 0,
             history: Vec::with_capacity(256),
+            chess960: false,
+            castle_rooks: STD_CASTLE_ROOKS,
+            castling_mask: STD_CASTLING_MASK,
         }
     }
 
@@ -80,7 +88,63 @@ impl Board {
         Self::from_fen(Self::START_FEN).expect("valid startpos FEN")
     }
 
+    /// Generates the Shredder-FEN for any FIDE Chess960 / Scharnagl starting position (`0..960`).
+    /// Index `518` corresponds to standard chess (`rnbqkbnr/...`).
+    pub fn scharnagl_fen(index: u16) -> String {
+        const KNIGHT_PAIRS: [(usize, usize); 10] = [
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (0, 4),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (2, 3),
+            (2, 4),
+            (3, 4),
+        ];
+        let n = (index % 960) as usize;
+        let mut back = [' '; 8];
+        let b1 = n % 4;
+        back[b1 * 2 + 1] = 'b';
+        let n2 = n / 4;
+        let b2 = n2 % 4;
+        back[b2 * 2] = 'b';
+        let n3 = n2 / 4;
+        let q = n3 % 6;
+        let mut empties: Vec<usize> = (0..8).filter(|&i| back[i] == ' ').collect();
+        back[empties.remove(q)] = 'q';
+        let n4 = n3 / 6;
+        let (k1, k2) = KNIGHT_PAIRS[n4];
+        back[empties[k1]] = 'n';
+        back[empties[k2]] = 'n';
+        let rem: Vec<usize> = (0..8).filter(|&i| back[i] == ' ').collect();
+        debug_assert_eq!(rem.len(), 3);
+        let r_q = rem[0];
+        let k_sq = rem[1];
+        let r_k = rem[2];
+        back[r_q] = 'r';
+        back[k_sq] = 'k';
+        back[r_k] = 'r';
+
+        let black_rank: String = back.iter().collect();
+        let white_rank: String = back.iter().map(|c| c.to_ascii_uppercase()).collect();
+        let c_wk = (b'A' + r_k as u8) as char;
+        let c_wq = (b'A' + r_q as u8) as char;
+        let c_bk = (b'a' + r_k as u8) as char;
+        let c_bq = (b'a' + r_q as u8) as char;
+        format!(
+            "{black_rank}/pppppppp/8/8/8/8/PPPPPPPP/{white_rank} w {c_wk}{c_wq}{c_bk}{c_bq} - 0 1"
+        )
+    }
+
     pub fn from_fen(fen: &str) -> Result<Self, String> {
+        Self::from_fen_ext(fen, false)
+    }
+
+    /// Parses standard FEN, X-FEN, or Shredder-FEN, auto-enabling `chess960` whenever
+    /// Shredder castling letters (`A..H`/`a..h`) or non-standard castling anchors appear.
+    pub fn from_fen_ext(fen: &str, chess960: bool) -> Result<Self, String> {
         let parts: Vec<&str> = fen.split_whitespace().collect();
         if parts.len() < 4 {
             return Err("FEN must have at least 4 fields".to_string());
@@ -143,16 +207,169 @@ impl Board {
             _ => return Err("Invalid side to move in FEN".to_string()),
         };
 
+        board.chess960 = chess960;
+        let has_shredder = parts[2]
+            .bytes()
+            .any(|b| matches!(b, b'A'..=b'H' | b'a'..=b'h'));
+        let is_960 = chess960 || has_shredder;
+        let wk_sq = board.king_square(Color::White);
+        let bk_sq = board.king_square(Color::Black);
+        let mut rooks = STD_CASTLE_ROOKS;
+
         if parts[2] != "-" {
             for ch in parts[2].chars() {
                 match ch {
-                    'K' => board.castling |= CASTLE_WK,
-                    'Q' => board.castling |= CASTLE_WQ,
-                    'k' => board.castling |= CASTLE_BK,
-                    'q' => board.castling |= CASTLE_BQ,
+                    'K' => {
+                        if (board.castling & CASTLE_WK) != 0 {
+                            return Err("Duplicate White kingside castling right".to_string());
+                        }
+                        if is_960 {
+                            if wk_sq < 8 {
+                                if let Some(sq) = (file_of(wk_sq) + 1..8).rev().find(|&f| {
+                                    board.mailbox[f as usize] == Some((Color::White, Piece::Rook))
+                                }) {
+                                    rooks[0] = sq;
+                                    board.castling |= CASTLE_WK;
+                                }
+                            }
+                        } else {
+                            board.castling |= CASTLE_WK;
+                        }
+                    }
+                    'Q' => {
+                        if (board.castling & CASTLE_WQ) != 0 {
+                            return Err("Duplicate White queenside castling right".to_string());
+                        }
+                        if is_960 {
+                            if wk_sq < 8 {
+                                if let Some(sq) = (0..file_of(wk_sq)).find(|&f| {
+                                    board.mailbox[f as usize] == Some((Color::White, Piece::Rook))
+                                }) {
+                                    rooks[1] = sq;
+                                    board.castling |= CASTLE_WQ;
+                                }
+                            }
+                        } else {
+                            board.castling |= CASTLE_WQ;
+                        }
+                    }
+                    'k' => {
+                        if (board.castling & CASTLE_BK) != 0 {
+                            return Err("Duplicate Black kingside castling right".to_string());
+                        }
+                        if is_960 {
+                            if bk_sq >= 56 {
+                                if let Some(sq) =
+                                    (file_of(bk_sq) + 1..8).rev().map(|f| 56 + f).find(|&s| {
+                                        board.mailbox[s as usize]
+                                            == Some((Color::Black, Piece::Rook))
+                                    })
+                                {
+                                    rooks[2] = sq;
+                                    board.castling |= CASTLE_BK;
+                                }
+                            }
+                        } else {
+                            board.castling |= CASTLE_BK;
+                        }
+                    }
+                    'q' => {
+                        if (board.castling & CASTLE_BQ) != 0 {
+                            return Err("Duplicate Black queenside castling right".to_string());
+                        }
+                        if is_960 {
+                            if bk_sq >= 56 {
+                                if let Some(sq) = (0..file_of(bk_sq)).map(|f| 56 + f).find(|&s| {
+                                    board.mailbox[s as usize] == Some((Color::Black, Piece::Rook))
+                                }) {
+                                    rooks[3] = sq;
+                                    board.castling |= CASTLE_BQ;
+                                }
+                            }
+                        } else {
+                            board.castling |= CASTLE_BQ;
+                        }
+                    }
+                    'A'..='H' => {
+                        let rf = (ch as u8) - b'A';
+                        if wk_sq >= 8 || rf == file_of(wk_sq) {
+                            return Err(format!(
+                                "Invalid Shredder castling '{ch}' for king on {wk_sq}"
+                            ));
+                        }
+                        let r_sq = rf;
+                        if board.mailbox[r_sq as usize] != Some((Color::White, Piece::Rook)) {
+                            return Err(format!(
+                                "Shredder castling '{ch}' has no White rook on rank 1"
+                            ));
+                        }
+                        if rf > file_of(wk_sq) {
+                            if (board.castling & CASTLE_WK) != 0 {
+                                return Err("Duplicate White kingside Shredder right".to_string());
+                            }
+                            rooks[0] = r_sq;
+                            board.castling |= CASTLE_WK;
+                        } else {
+                            if (board.castling & CASTLE_WQ) != 0 {
+                                return Err("Duplicate White queenside Shredder right".to_string());
+                            }
+                            rooks[1] = r_sq;
+                            board.castling |= CASTLE_WQ;
+                        }
+                        board.chess960 = true;
+                    }
+                    'a'..='h' => {
+                        let rf = (ch as u8) - b'a';
+                        if bk_sq < 56 || rf == file_of(bk_sq) {
+                            return Err(format!(
+                                "Invalid Shredder castling '{ch}' for king on {bk_sq}"
+                            ));
+                        }
+                        let r_sq = 56 + rf;
+                        if board.mailbox[r_sq as usize] != Some((Color::Black, Piece::Rook)) {
+                            return Err(format!(
+                                "Shredder castling '{ch}' has no Black rook on rank 8"
+                            ));
+                        }
+                        if rf > file_of(bk_sq) {
+                            if (board.castling & CASTLE_BK) != 0 {
+                                return Err("Duplicate Black kingside Shredder right".to_string());
+                            }
+                            rooks[2] = r_sq;
+                            board.castling |= CASTLE_BK;
+                        } else {
+                            if (board.castling & CASTLE_BQ) != 0 {
+                                return Err("Duplicate Black queenside Shredder right".to_string());
+                            }
+                            rooks[3] = r_sq;
+                            board.castling |= CASTLE_BQ;
+                        }
+                        board.chess960 = true;
+                    }
                     _ => return Err(format!("Invalid castling char '{ch}' in FEN")),
                 }
             }
+        }
+
+        board.castle_rooks = rooks;
+        board.castling_mask = [0x0Fu8; 64];
+        if (board.castling & (CASTLE_WK | CASTLE_WQ)) != 0 {
+            board.castling_mask[wk_sq as usize] &= !(CASTLE_WK | CASTLE_WQ);
+        }
+        if (board.castling & CASTLE_WK) != 0 {
+            board.castling_mask[rooks[0] as usize] &= !CASTLE_WK;
+        }
+        if (board.castling & CASTLE_WQ) != 0 {
+            board.castling_mask[rooks[1] as usize] &= !CASTLE_WQ;
+        }
+        if (board.castling & (CASTLE_BK | CASTLE_BQ)) != 0 {
+            board.castling_mask[bk_sq as usize] &= !(CASTLE_BK | CASTLE_BQ);
+        }
+        if (board.castling & CASTLE_BK) != 0 {
+            board.castling_mask[rooks[2] as usize] &= !CASTLE_BK;
+        }
+        if (board.castling & CASTLE_BQ) != 0 {
+            board.castling_mask[rooks[3] as usize] &= !CASTLE_BQ;
         }
 
         if parts[3] != "-" {
@@ -236,6 +453,61 @@ impl Board {
         self.mailbox[from as usize] = None;
         self.mailbox[to as usize] = Some((color, piece));
         self.hash ^= piece_key(color, piece, from) ^ piece_key(color, piece, to);
+    }
+
+    /// Relocates King + Rook atomically for both standard and Chess960 castling (including
+    /// swap/no-op cases such as `k_from == r_to`, `r_from == k_to`, or `k_from == k_to`).
+    #[inline(always)]
+    fn apply_castle_pieces(&mut self, us: Color, k_from: u8, r_from: u8, k_to: u8, r_to: u8) {
+        let c = us.index();
+        let kf_b = bit(k_from);
+        let rf_b = bit(r_from);
+        let kt_b = bit(k_to);
+        let rt_b = bit(r_to);
+        let k_idx = Piece::King.index();
+        let r_idx = Piece::Rook.index();
+
+        self.pieces[c][k_idx] &= !kf_b;
+        self.pieces[c][r_idx] &= !rf_b;
+        self.occupied[c] &= !(kf_b | rf_b);
+        self.all_occupied &= !(kf_b | rf_b);
+        self.mailbox[k_from as usize] = None;
+        self.mailbox[r_from as usize] = None;
+        self.hash ^= piece_key(us, Piece::King, k_from) ^ piece_key(us, Piece::Rook, r_from);
+
+        self.pieces[c][k_idx] |= kt_b;
+        self.pieces[c][r_idx] |= rt_b;
+        self.occupied[c] |= kt_b | rt_b;
+        self.all_occupied |= kt_b | rt_b;
+        self.mailbox[k_to as usize] = Some((us, Piece::King));
+        self.mailbox[r_to as usize] = Some((us, Piece::Rook));
+        self.hash ^= piece_key(us, Piece::King, k_to) ^ piece_key(us, Piece::Rook, r_to);
+    }
+
+    #[inline(always)]
+    pub fn castle_rook_sq(&self, us: Color, king_side: bool) -> u8 {
+        match (us, king_side) {
+            (Color::White, true) => self.castle_rooks[0],
+            (Color::White, false) => self.castle_rooks[1],
+            (Color::Black, true) => self.castle_rooks[2],
+            (Color::Black, false) => self.castle_rooks[3],
+        }
+    }
+
+    /// Formats `mv` using UCI wire notation (emitting Chess960 `KxR` coordinates when `self.chess960`).
+    #[inline]
+    pub fn move_to_uci(&self, mv: Move) -> String {
+        if self.chess960 && mv.is_castle() {
+            let us = if mv.from_sq() < 8 {
+                Color::White
+            } else {
+                Color::Black
+            };
+            let r_sq = self.castle_rook_sq(us, mv.flag() == Move::FLAG_KING_CASTLE);
+            format!("{}{}", square_to_uci(mv.from_sq()), square_to_uci(r_sq))
+        } else {
+            mv.to_uci()
+        }
     }
 
     #[allow(dead_code)]
@@ -448,14 +720,20 @@ impl Board {
                 undo.captured = Some(Piece::Pawn);
             }
             Move::FLAG_KING_CASTLE => {
-                self.move_piece(us, Piece::King, from, to);
-                let (r_from, r_to) = if us == Color::White { (7, 5) } else { (63, 61) };
-                self.move_piece(us, Piece::Rook, r_from, r_to);
+                let (r_from, r_to) = if us == Color::White {
+                    (self.castle_rooks[0], 5)
+                } else {
+                    (self.castle_rooks[2], 61)
+                };
+                self.apply_castle_pieces(us, from, r_from, to, r_to);
             }
             Move::FLAG_QUEEN_CASTLE => {
-                self.move_piece(us, Piece::King, from, to);
-                let (r_from, r_to) = if us == Color::White { (0, 3) } else { (56, 59) };
-                self.move_piece(us, Piece::Rook, r_from, r_to);
+                let (r_from, r_to) = if us == Color::White {
+                    (self.castle_rooks[1], 3)
+                } else {
+                    (self.castle_rooks[3], 59)
+                };
+                self.apply_castle_pieces(us, from, r_from, to, r_to);
             }
             _ if mv.is_promotion() => {
                 let promo = mv.promo_piece().unwrap();
@@ -467,7 +745,7 @@ impl Board {
             }
         }
 
-        self.castling &= CASTLING_MASK[from as usize] & CASTLING_MASK[to as usize];
+        self.castling &= self.castling_mask[from as usize] & self.castling_mask[to as usize];
         self.hash ^= ZOBRIST.castling[(self.castling & 0x0F) as usize];
         self.side = them;
         self.hash ^= ZOBRIST.side;
@@ -509,14 +787,20 @@ impl Board {
                 self.put_piece(them, Piece::Pawn, cap_sq);
             }
             Move::FLAG_KING_CASTLE => {
-                self.move_piece(us, Piece::King, to, from);
-                let (r_from, r_to) = if us == Color::White { (7, 5) } else { (63, 61) };
-                self.move_piece(us, Piece::Rook, r_to, r_from);
+                let (r_from, r_to) = if us == Color::White {
+                    (self.castle_rooks[0], 5)
+                } else {
+                    (self.castle_rooks[2], 61)
+                };
+                self.apply_castle_pieces(us, to, r_to, from, r_from);
             }
             Move::FLAG_QUEEN_CASTLE => {
-                self.move_piece(us, Piece::King, to, from);
-                let (r_from, r_to) = if us == Color::White { (0, 3) } else { (56, 59) };
-                self.move_piece(us, Piece::Rook, r_to, r_from);
+                let (r_from, r_to) = if us == Color::White {
+                    (self.castle_rooks[1], 3)
+                } else {
+                    (self.castle_rooks[3], 59)
+                };
+                self.apply_castle_pieces(us, to, r_to, from, r_from);
             }
             _ if mv.is_promotion() => {
                 let promo = mv.promo_piece().unwrap();
@@ -600,6 +884,19 @@ impl Board {
         s.push(' ');
         if self.castling == 0 {
             s.push('-');
+        } else if self.chess960 {
+            if (self.castling & CASTLE_WK) != 0 {
+                s.push((b'A' + file_of(self.castle_rooks[0])) as char);
+            }
+            if (self.castling & CASTLE_WQ) != 0 {
+                s.push((b'A' + file_of(self.castle_rooks[1])) as char);
+            }
+            if (self.castling & CASTLE_BK) != 0 {
+                s.push((b'a' + file_of(self.castle_rooks[2])) as char);
+            }
+            if (self.castling & CASTLE_BQ) != 0 {
+                s.push((b'a' + file_of(self.castle_rooks[3])) as char);
+            }
         } else {
             if (self.castling & CASTLE_WK) != 0 {
                 s.push('K');
@@ -626,6 +923,9 @@ impl Board {
 
     pub fn parse_uci_move(&mut self, uci: &str) -> Option<Move> {
         let moves = crate::movegen::generate_legal_moves(self);
+        if let Some(m) = moves.iter().copied().find(|m| self.move_to_uci(*m) == uci) {
+            return Some(m);
+        }
         moves.into_iter().find(|m| m.to_uci() == uci)
     }
 
@@ -839,5 +1139,102 @@ mod tests {
         assert!(Board::from_fen("4k3/4k3/8/8/8/8/8/4K3 w - - 0 1").is_err());
         assert!(Board::from_fen("4k3/8/8/8/8/8/4K3 w - - 0 1").is_err());
         assert!(Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1").is_ok());
+    }
+
+    #[test]
+    fn scharnagl_all_960_valid_and_shredder_roundtrip() {
+        for idx in 0..960u16 {
+            let fen = Board::scharnagl_fen(idx);
+            let b = Board::from_fen(&fen).unwrap_or_else(|e| panic!("FRC #{idx} ({fen}): {e}"));
+            assert!(b.chess960, "FRC #{idx} must enable chess960");
+            let wk = b.king_square(Color::White);
+            assert!(wk < 8);
+            assert!(b.castle_rooks[1] < wk && wk < b.castle_rooks[0]);
+            let wb = b.pieces[Color::White.index()][Piece::Bishop.index()];
+            assert_eq!(wb.count_ones(), 2);
+            let light = (wb & 0x55AA_55AA_55AA_55AA).count_ones();
+            let dark = (wb & 0xAA55_AA55_AA55_AA55).count_ones();
+            assert_eq!((light, dark), (1, 1), "FRC #{idx} bishops same color");
+            if idx == 518 {
+                assert!(fen.starts_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha"));
+            }
+            let rt = b.to_fen();
+            assert_eq!(
+                Board::from_fen(&rt).unwrap().to_fen(),
+                rt,
+                "FRC #{idx} roundtrip"
+            );
+        }
+    }
+
+    #[test]
+    fn chess960_special_castling_modes_and_corrupt_standard_guard() {
+        crate::attacks::init_attacks();
+        // King-stay: Kg1 + Rh1 -> g1h1 => Kg1, Rf1
+        let mut b_ks = Board::from_fen("4k3/8/8/8/8/8/8/6KR w H - 0 1").unwrap();
+        let mv_ks = b_ks.parse_uci_move("g1h1").expect("g1h1 must parse");
+        assert!(mv_ks.is_castle());
+        assert_eq!(b_ks.move_to_uci(mv_ks), "g1h1");
+        let u_ks = b_ks.make_move(mv_ks).expect("g1h1 legal");
+        assert_eq!(b_ks.mailbox[6], Some((Color::White, Piece::King)));
+        assert_eq!(b_ks.mailbox[5], Some((Color::White, Piece::Rook)));
+        b_ks.unmake_move(mv_ks, u_ks);
+        assert_eq!(b_ks.mailbox[6], Some((Color::White, Piece::King)));
+        assert_eq!(b_ks.mailbox[7], Some((Color::White, Piece::Rook)));
+
+        // Rook-stay: Ke1 + Rf1 -> e1f1 => Kg1, Rf1
+        let mut b_rs = Board::from_fen("4k3/8/8/8/8/8/8/4KR2 w F - 0 1").unwrap();
+        let mv_rs = b_rs.parse_uci_move("e1f1").expect("e1f1 must parse");
+        let u_rs = b_rs.make_move(mv_rs).expect("e1f1 legal");
+        assert_eq!(b_rs.mailbox[6], Some((Color::White, Piece::King)));
+        assert_eq!(b_rs.mailbox[5], Some((Color::White, Piece::Rook)));
+        b_rs.unmake_move(mv_rs, u_rs);
+        assert_eq!(b_rs.mailbox[4], Some((Color::White, Piece::King)));
+        assert_eq!(b_rs.mailbox[5], Some((Color::White, Piece::Rook)));
+
+        // Swap: Rc1 + Kd1 -> d1c1 => Kc1, Rd1
+        let mut b_sw = Board::from_fen("4k3/8/8/8/8/8/8/2RK4 w C - 0 1").unwrap();
+        let mv_sw = b_sw.parse_uci_move("d1c1").expect("d1c1 must parse");
+        let u_sw = b_sw.make_move(mv_sw).expect("d1c1 legal");
+        assert_eq!(b_sw.mailbox[2], Some((Color::White, Piece::King)));
+        assert_eq!(b_sw.mailbox[3], Some((Color::White, Piece::Rook)));
+        b_sw.unmake_move(mv_sw, u_sw);
+        assert_eq!(b_sw.mailbox[3], Some((Color::White, Piece::King)));
+        assert_eq!(b_sw.mailbox[2], Some((Color::White, Piece::Rook)));
+
+        // Attacked transit rejected (black rook attacking f1)
+        let mut b_att = Board::from_fen("4kr2/8/8/8/8/8/8/4K2R w H - 0 1").unwrap();
+        assert!(b_att.parse_uci_move("e1h1").is_none());
+
+        // Pinned rook leaving king exposed on rank 1 rejected (Ra1, Rb1, Kc1 vs black rook h1)
+        // Wait: b_pin uses Black rook on a1 pinning White rook on b1 to King on c1; queenside O-O-O moves rook off rank? No, castle Ra1 is Black; test Black rook attacking c1 via b1:
+        let mut b_pin = Board::from_fen("4k3/8/8/8/8/8/8/rR1K4 w B - 0 1").unwrap();
+        assert!(b_pin.parse_uci_move("d1b1").is_none());
+
+        // Corrupt standard-chess FEN (Kd1, Rh1, K right, chess960=false) must NOT castle
+        let mut b_std = Board::from_fen("4k3/8/8/8/8/8/8/3K3R w K - 0 1").unwrap();
+        assert!(!b_std.chess960);
+        assert!(!generate_legal_moves(&mut b_std)
+            .iter()
+            .any(|m| m.is_castle()));
+
+        // X-FEN in Chess960 mode (`from_fen_ext(..., true)`) resolves outermost rook cleanly
+        let mut b_xfen = Board::from_fen_ext("4k3/8/8/8/8/8/8/3K3R w K - 0 1", true).unwrap();
+        assert!(b_xfen.chess960);
+        assert_eq!(b_xfen.castle_rooks[0], 7);
+        assert!(generate_legal_moves(&mut b_xfen)
+            .iter()
+            .any(|m| m.is_castle()));
+
+        // Mixed X-FEN / Shredder-FEN auto-detects 960 before 'K' and round-trips cleanly
+        let b_mix = Board::from_fen("4k3/8/8/8/8/8/8/RR1K2R1 w KB - 0 1").unwrap();
+        assert!(b_mix.chess960);
+        assert_eq!(b_mix.castle_rooks[0], 6); // g1, NOT h1!
+        assert_eq!(b_mix.castle_rooks[1], 1); // b1
+        let mix_rt = b_mix.to_fen();
+        assert_eq!(Board::from_fen(&mix_rt).unwrap().to_fen(), mix_rt);
+
+        // Duplicate same-side Shredder rights rejected
+        assert!(Board::from_fen("4k3/8/8/8/8/8/8/RR1K4 w AB - 0 1").is_err());
     }
 }

@@ -179,8 +179,22 @@ pub fn probe_entries_from_reader<R: Read + Seek>(
     results
 }
 
-/// Picks a legal weighted book move from `path` if available.
+/// Picks a legal weighted book move from `path` if available (Balanced personality).
 pub fn probe_book_move(path: &Path, board: &mut Board, best_only: bool) -> Option<Move> {
+    probe_book_move_styled(path, board, best_only, "Balanced")
+}
+
+/// Picks a legal book move weighted by Shamata `Style` (`Balanced`, `Attack`, `Defense`, `Practical`).
+/// Returns `None` cleanly when the book is missing or has no matching entries.
+pub fn probe_book_move_styled(
+    path: &Path,
+    board: &mut Board,
+    best_only: bool,
+    style: &str,
+) -> Option<Move> {
+    if board.chess960 {
+        return None;
+    }
     let raw_entries = probe_entries(path, board);
     if raw_entries.is_empty() {
         return None;
@@ -195,29 +209,96 @@ pub fn probe_book_move(path: &Path, board: &mut Board, best_only: bool) -> Optio
             legal_entries.push((mv, weight as u32));
         }
     }
+    select_styled_book_move(board, &legal_entries, best_only, style, None)
+}
+
+/// Pure deterministic-capable style re-weighting for Polyglot book candidates.
+pub fn select_styled_book_move(
+    board: &Board,
+    legal_entries: &[(Move, u32)],
+    best_only: bool,
+    style: &str,
+    fixed_seed: Option<u64>,
+) -> Option<Move> {
     if legal_entries.is_empty() {
         return None;
     }
-
     if best_only || legal_entries.len() == 1 {
         return legal_entries
-            .into_iter()
+            .iter()
+            .copied()
             .max_by_key(|&(_, w)| w)
             .map(|(m, _)| m);
     }
 
-    let total: u64 = legal_entries.iter().map(|&(_, w)| w as u64).sum();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u64, |d| d.subsec_nanos() as u64);
-    let mut x = board.hash ^ nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let max_w = legal_entries
+        .iter()
+        .map(|&(_, w)| w)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let mut weighted: Vec<(Move, u64)> = Vec::with_capacity(legal_entries.len());
+    for &(mv, w) in legal_entries {
+        let w64 = w as u64;
+        let max_w64 = max_w as u64;
+        let rw: u64 = match style {
+            "Defense" => {
+                if w64 * 3 < max_w64 {
+                    continue;
+                }
+                ((w64 * w64) / max_w64).max(1)
+            }
+            "Practical" => {
+                if w64 * 8 < max_w64 {
+                    continue;
+                }
+                w64
+            }
+            "Attack" => {
+                if w64 * 10 < max_w64 {
+                    continue;
+                }
+                let mut base = ((w as f64).powf(0.70) * 100.0).round().max(1.0) as u64;
+                let to_r = mv.to_sq() / 8;
+                let to_f = mv.to_sq() % 8;
+                let is_sharp = mv.is_capture()
+                    || (board.mailbox[mv.from_sq() as usize]
+                        .is_some_and(|(_, p)| p == Piece::Pawn)
+                        && matches!(to_r, 3 | 4)
+                        && matches!(to_f, 2..=6));
+                if is_sharp {
+                    base = (base * 135) / 100;
+                }
+                base
+            }
+            _ => w64,
+        };
+        if rw > 0 {
+            weighted.push((mv, rw));
+        }
+    }
+    if weighted.is_empty() {
+        return legal_entries
+            .iter()
+            .copied()
+            .max_by_key(|&(_, w)| w)
+            .map(|(m, _)| m);
+    }
+
+    let total: u64 = weighted.iter().map(|&(_, w)| w).sum();
+    let mut x = fixed_seed.unwrap_or_else(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0u64, |d| d.subsec_nanos() as u64);
+        board.hash ^ nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    });
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x ^= x >> 31;
     let pick = x % total;
 
     let mut acc = 0u64;
-    for (mv, w) in legal_entries {
-        acc += w as u64;
+    for (mv, w) in weighted {
+        acc += w;
         if pick < acc {
             return Some(mv);
         }
@@ -352,5 +433,35 @@ mod tests {
         let _ = std::fs::remove_file(&empty_path);
         let _ = std::fs::remove_file(&corrupt_path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn book_personality_reweights_defense_vs_attack_deterministically() {
+        crate::attacks::init_attacks();
+        let board = Board::startpos();
+        let mainline = Move::new(12, 28, Move::FLAG_DOUBLE_PAWN); // e2e4 (weight 100)
+        let sideline = Move::new(6, 21, Move::FLAG_QUIET); // g1f3 (weight 20)
+        let gambit = Move::new(13, 29, Move::FLAG_DOUBLE_PAWN); // f2f4 (weight 15)
+        let entries = [(mainline, 100), (sideline, 20), (gambit, 15)];
+
+        let mut def_main = 0usize;
+        let mut atk_non_main = 0usize;
+        for seed in 0..200u64 {
+            if select_styled_book_move(&board, &entries, false, "Defense", Some(seed))
+                == Some(mainline)
+            {
+                def_main += 1;
+            }
+            if select_styled_book_move(&board, &entries, false, "Attack", Some(seed))
+                != Some(mainline)
+            {
+                atk_non_main += 1;
+            }
+        }
+        assert_eq!(def_main, 200, "Defense filters < 33% sidelines");
+        assert!(
+            atk_non_main > 35,
+            "Attack must play sharp sidelines/gambits: {atk_non_main}"
+        );
     }
 }

@@ -19,8 +19,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use shamata::attacks::init_attacks;
-use shamata::board::{Board, WDL_MATERIAL_DEFAULT};
-use shamata::book::probe_book_move;
+use shamata::board::Board;
+use shamata::book::probe_book_move_styled;
 use shamata::eval::evaluate;
 use shamata::human::{compute_objective_wdl_with_material, HumanConfig, HumanDecision};
 use shamata::movegen::generate_legal_moves;
@@ -272,6 +272,9 @@ impl BotConfig {
             broadcast_json: false,
             emit_commentary: self.verbose_uci,
             human_pacing: self.human_pacing,
+            dynamic_contempt: 0,
+            our_clock_ms: None,
+            opp_clock_ms: None,
         }
     }
 }
@@ -603,6 +606,8 @@ struct GameStreamLine {
     line_type: String,
 
     // Present on `gameFull`:
+    #[serde(default)]
+    variant: VariantInfo,
     #[serde(default)]
     white: PlayerSummary,
     #[serde(default)]
@@ -1445,9 +1450,9 @@ fn spawn_ponder_session(
     }
 
     // Skip spinning CPU cores if the predicted position is still inside the opening book or local Syzygy!
-    if cfg.own_book && (!cfg.limit_strength || cfg.elo >= 2450) {
+    if !ponder_board.chess960 && cfg.own_book && (!cfg.limit_strength || cfg.elo >= 2450) {
         let book_path = resolve_resource_path(&cfg.book_file);
-        if probe_book_move(&book_path, &mut ponder_board, true).is_some() {
+        if probe_book_move_styled(&book_path, &mut ponder_board, true, &cfg.style).is_some() {
             return None;
         }
     }
@@ -1475,12 +1480,14 @@ fn spawn_ponder_session(
     let stop_flag = Arc::new(AtomicBool::new(false));
     let cancel_flag = Arc::new(AtomicBool::new(false));
 
-    let (human_cfg, limits) = prepare_search_config(
+    let (mut human_cfg, limits) = prepare_search_config(
         cfg,
         budget,
         Some(ponder_flag.clone()),
         Some(ponder_budget.clone()),
     );
+    human_cfg.our_clock_ms = Some(our_time_ms);
+    human_cfg.opp_clock_ms = Some(opp_time_ms);
     let effective_tp = human_cfg.time_pressure;
 
     let tt_search = tt.clone();
@@ -1499,7 +1506,7 @@ fn spawn_ponder_session(
                 tt_search,
                 threads,
                 limits,
-                stop_clone,
+                stop_clone.clone(),
                 None,
                 tb_clone,
             )
@@ -1507,8 +1514,16 @@ fn spawn_ponder_session(
         if cancel_clone.load(Ordering::Relaxed) {
             return (result.clone(), result.best_move, None);
         }
-        let (chosen, decision) =
-            resolve_post_search_move(&ponder_board, &result, &tt_human, &human_cfg);
+        let (chosen, decision) = if stop_clone.load(Ordering::Relaxed) {
+            shamata::uci::resolve_post_search_move_fast(
+                &ponder_board,
+                &result,
+                &tt_human,
+                &human_cfg,
+            )
+        } else {
+            resolve_post_search_move(&ponder_board, &result, &tt_human, &human_cfg)
+        };
         (result, chosen, decision)
     });
 
@@ -1590,6 +1605,7 @@ fn append_telemetry_jsonl(cfg: &BotConfig, payload: &serde_json::Value) {
 fn log_move_telemetry(
     cfg: &BotConfig,
     game_id: &str,
+    board: &Board,
     fen: &str,
     fullmove: u16,
     our_color: Color,
@@ -1610,11 +1626,22 @@ fn log_move_telemetry(
         format_clock_ms(our_time_ms),
         format_clock_ms(opp_time_ms)
     );
-    let ponder_uci = ponder_next.map(|m| m.to_uci());
+    let ponder_uci = ponder_next.map(|m| {
+        if board.chess960 {
+            let mut after = board.clone();
+            if after.make_move(chosen_move).is_some() {
+                after.move_to_uci(m)
+            } else {
+                m.to_uci()
+            }
+        } else {
+            m.to_uci()
+        }
+    });
     let ponder_str = ponder_uci
         .as_deref()
         .map_or_else(String::new, |u| format!(" | ponder={u}"));
-    let mv_uci = chosen_move.to_uci();
+    let mv_uci = board.move_to_uci(chosen_move);
     let ts = unix_ts_secs();
 
     match telemetry {
@@ -1645,9 +1672,7 @@ fn log_move_telemetry(
             let (w, d, l) = if *score_cp == 0 {
                 (0, 1000, 0)
             } else {
-                let wdl_mat =
-                    Board::from_fen(fen).map_or(WDL_MATERIAL_DEFAULT, |b| b.wdl_material());
-                compute_objective_wdl_with_material(*score_cp, wdl_mat)
+                compute_objective_wdl_with_material(*score_cp, board.wdl_material())
             };
             let line = format!(
                 "  [Move {fullmove} {side_str} | {mv_uci}] src=Local-TB({pieces}p) | eval={score_cp:+} cp WDL={}/{}/{}% | {clock_str}",
@@ -1729,11 +1754,7 @@ fn log_move_telemetry(
                 .unwrap_or(result.score);
 
             let (ow, od, ol) = decision.as_ref().map_or_else(
-                || {
-                    let wdl_mat =
-                        Board::from_fen(fen).map_or(WDL_MATERIAL_DEFAULT, |b| b.wdl_material());
-                    compute_objective_wdl_with_material(eval_cp, wdl_mat)
-                },
+                || compute_objective_wdl_with_material(eval_cp, board.wdl_material()),
                 |d| d.obj_wdl,
             );
 
@@ -1755,7 +1776,7 @@ fn log_move_telemetry(
                         hl / 10,
                         cfg.style,
                         effective_tp,
-                        result.best_move.to_uci(),
+                        board.move_to_uci(result.best_move),
                         result.score,
                         eval_cp,
                         delta,
@@ -1793,14 +1814,17 @@ fn log_move_telemetry(
             let total_ms = think_ms.saturating_add(if *ponder_hit { *ponder_ms } else { 0 });
             let nps = result.nodes.saturating_mul(1000) / total_ms.max(1);
             let eval_delta_cp = prev_eval_cp.map(|p| eval_cp - p);
+            let best_uci = board.move_to_uci(result.best_move);
             let pv_str: String = result
                 .pv_lines
                 .first()
                 .map(|pl| {
                     pl.pv
                         .iter()
+                        .copied()
+                        .filter(|&m| m != Move::NONE)
                         .take(8)
-                        .map(|m| m.to_uci())
+                        .map(|m| board.move_to_uci(m))
                         .collect::<Vec<_>>()
                         .join(" ")
                 })
@@ -1815,7 +1839,7 @@ fn log_move_telemetry(
                     "side": side_str,
                     "fen": fen,
                     "uci": mv_uci,
-                    "best_uci": result.best_move.to_uci(),
+                    "best_uci": best_uci,
                     "ponder": ponder_uci,
                     "src": "Search",
                     "ponder_hit": ponder_hit,
@@ -1873,11 +1897,17 @@ fn is_active_game_status(status: &str) -> bool {
     matches!(status, "" | "created" | "started")
 }
 
-fn reconstruct_board(initial_fen: &str, moves_str: &str) -> Result<(Board, usize), String> {
+fn reconstruct_board(
+    initial_fen: &str,
+    moves_str: &str,
+    chess960: bool,
+) -> Result<(Board, usize), String> {
     let mut board = if initial_fen.is_empty() || initial_fen == "startpos" {
-        Board::startpos()
+        let mut b = Board::startpos();
+        b.chess960 = chess960;
+        b
     } else {
-        Board::from_fen(initial_fen)?
+        Board::from_fen_ext(initial_fen, chess960)?
     };
     let mut ply_count = 0usize;
     for tok in moves_str.split_whitespace() {
@@ -1922,6 +1952,7 @@ fn run_game_session(
     }
 
     let mut is_rated = rated_hint;
+    let mut is_chess960 = false;
     let mut our_color = Color::White;
     let mut initial_fen = "startpos".to_string();
     let mut greeted = false;
@@ -2043,6 +2074,7 @@ fn run_game_session(
                             initial_fen = fen;
                         }
                     }
+                    is_chess960 = parsed.variant.key.eq_ignore_ascii_case("chess960");
 
                     let (opponent_is_bot, opp_rating, opp_provisional) = match our_color {
                         Color::White => (
@@ -2109,6 +2141,7 @@ fn run_game_session(
                                 "version": BOT_VERSION,
                                 "game_id": game_id,
                                 "rated": is_rated,
+                                "chess960": is_chess960,
                                 "white": parsed.white.display_name(),
                                 "black": parsed.black.display_name(),
                                 "our_color": format!("{our_color:?}"),
@@ -2194,14 +2227,14 @@ fn run_game_session(
                 break 'stream_loop;
             }
 
-            let (mut board, ply_count) = match reconstruct_board(&initial_fen, &state_payload.moves)
-            {
-                Ok(pair) => pair,
-                Err(e) => {
-                    eprintln!("[GAME {game_id}] Board reconstruction failed: {e}");
-                    break 'stream_loop;
-                }
-            };
+            let (mut board, ply_count) =
+                match reconstruct_board(&initial_fen, &state_payload.moves, is_chess960) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        eprintln!("[GAME {game_id}] Board reconstruction failed: {e}");
+                        break 'stream_loop;
+                    }
+                };
             last_ply_count = ply_count;
 
             let is_our_turn = board.side == our_color;
@@ -2284,21 +2317,26 @@ fn run_game_session(
                         board.fullmove,
                     );
 
-                    // Sync exact post-ponder budget BEFORE releasing `ponder_flag` so the running
-                    // search transitions `self.pondering = false` with real Lichess clock bounds.
-                    ps.ponder_budget
-                        .0
-                        .store(actual_budget.soft_ms, Ordering::Relaxed);
-                    ps.ponder_budget
-                        .1
-                        .store(actual_budget.hard_ms, Ordering::Relaxed);
+                    let (_, actual_limits) = prepare_search_config(&cfg, actual_budget, None, None);
+                    // Sync exact post-ponder budget (with HumanGM headroom) BEFORE releasing `ponder_flag`
+                    // so the running search transitions `self.pondering = false` with safe Lichess clock bounds.
+                    ps.ponder_budget.0.store(
+                        actual_limits.soft_time_ms.unwrap_or(actual_budget.soft_ms),
+                        Ordering::Relaxed,
+                    );
+                    ps.ponder_budget.1.store(
+                        actual_limits.hard_time_ms.unwrap_or(actual_budget.hard_ms),
+                        Ordering::Relaxed,
+                    );
                     ps.ponder_flag.store(false, Ordering::Release);
 
                     // Safety watchdog: always enforce `actual_budget.hard_ms` from `think_start`
                     let watchdog_done = Arc::new((Mutex::new(false), Condvar::new()));
                     let wd = watchdog_done.clone();
                     let sf = ps.stop_flag.clone();
-                    let cap = Duration::from_millis(actual_budget.hard_ms);
+                    let cap = Duration::from_millis(
+                        actual_limits.hard_time_ms.unwrap_or(actual_budget.hard_ms),
+                    );
                     let watchdog_handle = Some(thread::spawn(move || {
                         let (lk, cv) = &*wd;
                         let finished = lk.lock().unwrap();
@@ -2393,12 +2431,15 @@ fn run_game_session(
             } else {
                 let mut picked: Option<(Move, Option<Move>, i32, MoveTelemetry)> = None;
 
-                // 2a. Local Polyglot Opening Book
-                if cfg.own_book && (!cfg.limit_strength || cfg.elo >= 2450) {
+                // 2a. Local Polyglot Opening Book (standard chess only)
+                if !board.chess960 && cfg.own_book && (!cfg.limit_strength || cfg.elo >= 2450) {
                     let book_path = resolve_resource_path(&cfg.book_file);
-                    if let Some(book_mv) =
-                        probe_book_move(&book_path, &mut board, cfg.book_best_only)
-                    {
+                    if let Some(book_mv) = probe_book_move_styled(
+                        &book_path,
+                        &mut board,
+                        cfg.book_best_only,
+                        &cfg.style,
+                    ) {
                         picked = Some((
                             book_mv,
                             None,
@@ -2430,8 +2471,9 @@ fn run_game_session(
                     }
                 }
 
-                // 2c. Lichess Cloud 7-Piece Syzygy Fallback (`tablebase.lichess.ovh/standard`)
+                // 2c. Lichess Cloud 7-Piece Syzygy Fallback (`tablebase.lichess.ovh/standard`, standard chess only)
                 if picked.is_none()
+                    && !board.chess960
                     && cfg.cloud_tablebase
                     && (!cfg.limit_strength || cfg.elo >= 2450)
                 {
@@ -2472,7 +2514,9 @@ fn run_game_session(
                         None,
                         board.fullmove,
                     );
-                    let (human_cfg, limits) = prepare_search_config(&cfg, budget, None, None);
+                    let (mut human_cfg, limits) = prepare_search_config(&cfg, budget, None, None);
+                    human_cfg.our_clock_ms = Some(our_time_ms);
+                    human_cfg.opp_clock_ms = Some(opp_time_ms);
                     let effective_tp = human_cfg.time_pressure;
                     let stop_flag = Arc::new(AtomicBool::new(false));
 
@@ -2575,7 +2619,7 @@ fn run_game_session(
             }
 
             // 5. Submit move to Lichess & log rich telemetry
-            let move_uci = chosen_move.to_uci();
+            let move_uci = board.move_to_uci(chosen_move);
             if let Err(e) = client.send_move(&game_id, &move_uci) {
                 eprintln!("[GAME {game_id}] Failed to submit move {move_uci}: {e}");
                 continue;
@@ -2586,6 +2630,7 @@ fn run_game_session(
             log_move_telemetry(
                 &cfg,
                 &game_id,
+                &board,
                 &pre_move_fen,
                 board.fullmove,
                 our_color,
@@ -4198,5 +4243,41 @@ mod tests {
         assert!(evaluate_challenge(&cfg, &make_ch(true, true, 180, 2), false).is_ok());
         assert!(evaluate_challenge(&cfg, &make_ch(false, false, 180, 2), false).is_ok());
         assert!(evaluate_challenge(&cfg, &make_ch(true, true, 60, 0), false).is_err());
+    }
+
+    #[test]
+    fn chess960_game_stream_and_reconstruct_board_kxr() {
+        init_attacks();
+        let payload = r#"{
+            "type": "gameFull",
+            "id": "frc960ab",
+            "variant": { "key": "chess960", "name": "Chess960" },
+            "initialFen": "4k3/8/8/8/8/8/8/2RK4 w C - 0 1",
+            "rated": false,
+            "white": { "id": "shamatabot", "name": "ShamataBot", "title": "BOT", "rating": 2490 },
+            "black": { "id": "opp", "name": "Opp", "rating": 1800 },
+            "state": { "type": "gameState", "moves": "d1c1", "wtime": 180000, "btime": 180000, "winc": 2000, "binc": 2000, "status": "started" }
+        }"#;
+        let parsed: GameStreamLine = serde_json::from_str(payload).expect("frc gameFull parses");
+        let is_frc = parsed.variant.key.eq_ignore_ascii_case("chess960");
+        assert!(is_frc);
+
+        let initial_fen = parsed.initial_fen.as_deref().unwrap();
+        let (mut pre, _) = reconstruct_board(initial_fen, "", is_frc).unwrap();
+        let castle_mv = pre.parse_uci_move("d1c1").expect("d1c1 castle parses");
+        assert!(castle_mv.is_castle());
+        assert_eq!(pre.move_to_uci(castle_mv), "d1c1");
+
+        let (post, plies) = reconstruct_board(initial_fen, "d1c1", is_frc).unwrap();
+        assert_eq!(plies, 1);
+        assert!(post.chess960);
+        assert_eq!(
+            post.mailbox[2],
+            Some((Color::White, shamata::types::Piece::King))
+        );
+        assert_eq!(
+            post.mailbox[3],
+            Some((Color::White, shamata::types::Piece::Rook))
+        );
     }
 }

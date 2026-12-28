@@ -53,35 +53,34 @@
       "nextLeads": [
         "0.4.0: Eval-Jitter (root-only), DiscoveryDepth en threat-probe met contracttests"
       ],
-      "lastSummary": "v0.4.0 L3 audit & fixes (2026-12-28): 6-ply clubvloer + scramble headroom (71->0 timeouts @ 400g), Eval-Jitter/DiscoveryDepth (0 lekkage), relative null-move threat swing, first-max tiebreak, HumanPacing default false & interruptible"
+      "lastSummary": "v0.4.0 L3 audit & fixes (2026-12-28): 6-ply clubvloer + scramble headroom (71->0 timeouts @ 400g), Eval-Jitter/DiscoveryDepth (0 lekkage), relative null-move threat swing, first-max tiebreak, HumanPacing default false & interruptible. v0.5.0 L3 (2026-12-28): DynamicContempt post-move cand_mat, swindle 22cp live probe band + draw-rescue guard, Clock-Shark + contempt swap triggers, KxR in SHAMATA_JSON.headline & commentator"
     },
     "06-book-and-syzygy": {
-      "depth": "L2",
-      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-28T02:22:00+00:00",
       "files": ["src/book.rs", "src/syzygy.rs", "src/polyglot_keys.rs"],
       "nextLeads": [
         "Optioneel live Syzygy-probe met echte .rtbw/.rtbz bestanden zodra tablebases op testmachine staan"
       ],
-      "lastSummary": "L2 campagne (2026-12-19): P1 DTZ 50-zetregel & P2 book/SyzygyPath fixes + unit tests groen; live shamata.exe OwnBook (books/gm2001.bin -> e2e4, e7e6) en ontbrekend SyzygyPath foutlogging geverifieerd"
+      "lastSummary": "v0.5.0 L3 (2026-12-28): BookPersonality u64-safe weight math, auto-disable in Chess960, Syzygy CastlingMode::Chess960 verified"
     },
     "07-datagen-and-trainer": {
-      "depth": "L2",
-      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-28T02:22:00+00:00",
       "files": ["src/bin/datagen.rs", "src/bin/train_nnue.rs", "tools/train_gpu.py"],
       "nextLeads": [
-        "P2 random_plies retry-bug opgelost (2026-12-20); periodiek herdraaien bij opening-sampler wijzigingen"
+        "gen14+ 10-15% --frc-ratio datamix + streaming SHNN v3 trainer in v1.0"
       ],
-      "lastSummary": "L2 pijplijn + P2-fix (2026-12-20): src/bin/datagen.rs:459-462 P2 opgelost met begrensde sample_playable_start_board retry/fallback loop + regressietest voor terminale openingsposities; alle unit tests groen"
+      "lastSummary": "v0.5.0 L3 (2026-12-28): frozen 32B BulletRecord.extra=[halfmove,sharpness,frc_flag], finite --frc-ratio guard & UciTeacher UCI_Chess960 + move_to_uci fix"
     },
     "08-lichess-bot-and-exporter": {
       "depth": "L3",
-      "lastHuntedAt": "2026-12-27T23:30:00+01:00",
+      "lastHuntedAt": "2026-12-28T02:22:00+00:00",
       "files": ["src/bin/shamata_lichess.rs", "src/bin/export_lichess.rs"],
       "nextLeads": [
-        "P2 follow-up: fetch_online_bots HTTP 429 rate_limit_until (120s) + tc_str s-suffix voor niet-veelvouden van 60s",
-        "0.4.0: adapt_elo_to_human casual-sparring mock-NDJSON stresstest"
+        "P2 follow-up: fetch_online_bots HTTP 429 rate_limit_until (120s) + tc_str s-suffix voor niet-veelvouden van 60s"
       ],
-      "lastSummary": "v0.4.0 L3 audit & fixes (2026-12-28): harde Rated-guard (rated==true forceert limit_strength=false & human_pacing=false), P1 (id, rated, Instant) pending_accepts fix, multi-slot casual w/ isolated TT/pool, Casual GM book/TB gate, Windows share_mode(0) lockfile & export_lichess include_casual filter"
+      "lastSummary": "v0.5.0 L3 (2026-12-28): Chess960 variant/reconstruct_board/KxR/book+cloud-TB auto-disable, ponder our_clock_ms/opp_clock_ms + HumanGM headroom + fast_stop on watchdog"
     }
   }
 }

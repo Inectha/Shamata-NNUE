@@ -897,4 +897,94 @@ mod tests {
             bq.delta_cp
         );
     }
+
+    #[test]
+    fn chess960_fuzz_1000_games_zobrist_unmake_and_nnue_v2_finny_parity() {
+        crate::attacks::init_attacks();
+        let net = active_network();
+        let w2 = net.as_v2().expect("embedded net must be SHNN v2");
+        let mut rng = SplitMix64(0x960F_0500_2026_1228);
+        let mut state = NnueState::new();
+        let mut fresh = NnueState::new();
+        let mut castles_tested = 0usize;
+
+        for game in 0..1000u16 {
+            let fen = Board::scharnagl_fen(game % 960);
+            let mut board = Board::from_fen(&fen).unwrap();
+            assert!(board.chess960);
+            state.reset_root(&board, &net);
+
+            for ply in 1..=40usize {
+                let legal = generate_legal_moves(&mut board);
+                if legal.is_empty() {
+                    break;
+                }
+                // Strongly prefer castling moves when available so DirtyPiece FRC paths get heavy coverage
+                let mv = legal
+                    .iter()
+                    .copied()
+                    .find(|m| m.is_castle())
+                    .unwrap_or_else(|| legal[(rng.next() as usize) % legal.len()]);
+
+                let pre_fen = board.to_fen();
+                let pre_hash = board.hash;
+                let pre_phase = board.phase;
+                let pre_castling = board.castling;
+                let is_castle = mv.is_castle();
+
+                let undo = board.make_move(mv).unwrap();
+                assert_eq!(
+                    board.hash,
+                    board.compute_hash(),
+                    "hash drift g={game} p={ply}"
+                );
+                assert_eq!(
+                    board.phase,
+                    board.compute_phase(),
+                    "phase drift g={game} p={ply}"
+                );
+
+                if is_castle {
+                    castles_tested += 1;
+                    // Verify make/unmake restoration on castling moves
+                    board.unmake_move(mv, undo);
+                    assert_eq!(
+                        board.to_fen(),
+                        pre_fen,
+                        "unmake FEN drift on castle g={game} p={ply}"
+                    );
+                    assert_eq!(board.hash, pre_hash);
+                    assert_eq!(board.phase, pre_phase);
+                    assert_eq!(board.castling, pre_castling);
+                    let _ = board.make_move(mv).unwrap();
+                }
+
+                state.record_move(ply, &board, mv, &undo);
+                if is_castle || ply % 4 == 0 {
+                    let inc_eval = state.evaluate(ply, &board, &net);
+                    fresh.reset_root(&board, &net);
+                    let full_eval = fresh.evaluate(0, &board, &net);
+                    assert_eq!(
+                        inc_eval,
+                        full_eval,
+                        "Finny vs full mismatch g={game} p={ply} mv={} fen={}",
+                        board.move_to_uci(mv),
+                        board.to_fen()
+                    );
+                    let scalar_eval = match &mut fresh {
+                        NnueState::V2(s) => s.evaluate_scalar(0, &board, w2),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(
+                        full_eval, scalar_eval,
+                        "SIMD vs scalar mismatch g={game} p={ply}"
+                    );
+                }
+            }
+        }
+        assert!(
+            castles_tested > 0,
+            "expected castling moves in 1000 FRC games"
+        );
+    }
 }

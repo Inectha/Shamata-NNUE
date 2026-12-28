@@ -90,7 +90,11 @@ impl DirtyPiece {
 
         match flag {
             Move::FLAG_KING_CASTLE => {
-                let (r_from, r_to) = if us == Color::White { (7, 5) } else { (63, 61) };
+                let (r_from, r_to) = if us == Color::White {
+                    (board_after.castle_rooks[0], 5)
+                } else {
+                    (board_after.castle_rooks[2], 61)
+                };
                 Self::Add2Sub2 {
                     add1: feature_pair(us, Piece::King, to),
                     add2: feature_pair(us, Piece::Rook, r_to),
@@ -99,7 +103,11 @@ impl DirtyPiece {
                 }
             }
             Move::FLAG_QUEEN_CASTLE => {
-                let (r_from, r_to) = if us == Color::White { (0, 3) } else { (56, 59) };
+                let (r_from, r_to) = if us == Color::White {
+                    (board_after.castle_rooks[1], 3)
+                } else {
+                    (board_after.castle_rooks[3], 59)
+                };
                 Self::Add2Sub2 {
                     add1: feature_pair(us, Piece::King, to),
                     add2: feature_pair(us, Piece::Rook, r_to),

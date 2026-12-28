@@ -52,6 +52,7 @@ struct DatagenConfig {
     random_plies: usize,
     stride: usize,
     seed: u64,
+    frc_ratio: f64,
 }
 
 impl Default for DatagenConfig {
@@ -75,6 +76,7 @@ impl Default for DatagenConfig {
             random_plies: 2,
             stride: 2,
             seed: 0x54A7_A7A0_2026_0001,
+            frc_ratio: 0.0,
         }
     }
 }
@@ -115,7 +117,14 @@ struct BulletRecord {
 }
 
 impl BulletRecord {
+    #[cfg(test)]
     fn from_board(board: &Board, score_stm: i32, wdl_stm: u8) -> Self {
+        Self::from_board_with_static(board, score_stm, score_stm, wdl_stm)
+    }
+
+    /// Frozen 32-byte `BulletRecord` contract:
+    /// `extra = [halfmove_u8, sharpness_u8 (|search - static| / 4), chess960_flag]`.
+    fn from_board_with_static(board: &Board, score_stm: i32, static_stm: i32, wdl_stm: u8) -> Self {
         let stm = board.side;
         let flip: u8 = if stm == Color::White { 0 } else { 56 };
 
@@ -151,6 +160,9 @@ impl BulletRecord {
         let our_k_raw = lsb(board.pieces[stm.index()][Piece::King.index()]);
         let opp_k_raw = lsb(board.pieces[stm.opposite().index()][Piece::King.index()]);
 
+        let sharpness_u8 = ((score_stm.saturating_sub(static_stm)).abs() / 4).clamp(0, 255) as u8;
+        let frc_flag = u8::from(board.chess960);
+
         Self {
             occ,
             pcs,
@@ -158,7 +170,7 @@ impl BulletRecord {
             result: wdl_stm,
             ksq: our_k_raw ^ flip,
             opp_ksq: opp_k_raw ^ (56 * (stm.opposite() as u8)),
-            extra: [board.halfmove.min(255) as u8, 0, 0],
+            extra: [board.halfmove.min(255) as u8, sharpness_u8, frc_flag],
         }
     }
 
@@ -189,7 +201,7 @@ struct UciTeacher {
 }
 
 impl UciTeacher {
-    fn spawn(exe_path: &Path, hash_mb: usize) -> Result<Self, String> {
+    fn spawn(exe_path: &Path, hash_mb: usize, chess960: bool) -> Result<Self, String> {
         let mut child = Command::new(exe_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -222,6 +234,10 @@ impl UciTeacher {
         writeln!(teacher.stdin, "setoption name Hash value {hash_mb}")
             .map_err(|e| e.to_string())?;
         writeln!(teacher.stdin, "setoption name Threads value 1").map_err(|e| e.to_string())?;
+        if chess960 {
+            writeln!(teacher.stdin, "setoption name UCI_Chess960 value true")
+                .map_err(|e| e.to_string())?;
+        }
         writeln!(teacher.stdin, "isready").map_err(|e| e.to_string())?;
         teacher.stdin.flush().map_err(|e| e.to_string())?;
 
@@ -243,6 +259,7 @@ impl UciTeacher {
 
     fn search_fen(
         &mut self,
+        board: &Board,
         fen: &str,
         nodes: Option<u64>,
         depth: Option<u8>,
@@ -298,7 +315,7 @@ impl UciTeacher {
                 let mv = legal
                     .iter()
                     .copied()
-                    .find(|m| m.to_uci() == mv_str)
+                    .find(|m| board.move_to_uci(*m) == mv_str || m.to_uci() == mv_str)
                     .unwrap_or(Move::NONE);
                 return (mv, last_score);
             }
@@ -359,7 +376,7 @@ impl<'a, 's> EngineBackend<'a, 's> {
                         &owned_fen
                     }
                 };
-                teacher.search_fen(fen, *nodes, *depth, legal)
+                teacher.search_fen(board, fen, *nodes, *depth, legal)
             }
         }
     }
@@ -508,9 +525,22 @@ fn play_single_game(
     book_file: &mut Option<File>,
     backend: &mut EngineBackend<'_, '_>,
     random_plies: usize,
+    frc_ratio: f64,
 ) -> (Vec<RecordedPos>, u8) {
-    let mut board =
-        sample_playable_start_board(rng, |r| opening.sample_board(r, book_file), random_plies);
+    let use_frc = frc_ratio > 0.0 && ((rng.next() as f64) / (u64::MAX as f64)) < frc_ratio;
+    let mut board = if use_frc {
+        let idx = rng.range(960) as u16;
+        sample_playable_start_board(
+            rng,
+            |_| {
+                Board::from_fen_ext(&Board::scharnagl_fen(idx), true)
+                    .unwrap_or_else(|_| Board::startpos())
+            },
+            random_plies,
+        )
+    } else {
+        sample_playable_start_board(rng, |r| opening.sample_board(r, book_file), random_plies)
+    };
 
     let mut samples: Vec<RecordedPos> = Vec::with_capacity(96);
     let mut win_streak_white = 0u32;
@@ -968,6 +998,18 @@ fn parse_args() -> Result<DatagenConfig, String> {
                     .parse()
                     .map_err(|_| "invalid --seed value")?;
             }
+            "--frc-ratio" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--frc-ratio requires a value in 0.0..=1.0")?
+                    .parse::<f64>()
+                    .map_err(|_| "invalid --frc-ratio value")?;
+                if !v.is_finite() {
+                    return Err("--frc-ratio must be a finite number in 0.0..=1.0".to_string());
+                }
+                cfg.frc_ratio = v.clamp(0.0, 1.0);
+            }
             "--help" | "-h" => {
                 println!(
                     "Shamata NNUE Datagen\n\
@@ -985,6 +1027,7 @@ fn parse_args() -> Result<DatagenConfig, String> {
                        --out <path>        Output file path (default: data/train.bin)\n\
                        --format <fmt>      bullet (32B binary) | text (default: bullet)\n\
                        --random-plies <P>  Random opening plies (default: 2)\n\
+                       --frc-ratio <0..1>  Fraction of Chess960 games (default: 0.0)\n\
                        --seed <U64>        PRNG seed"
                 );
                 std::process::exit(0);
@@ -1121,7 +1164,8 @@ fn main() {
             );
             searcher.pin_nnue(net_c);
             let mut teacher_opt = cfg_c.teacher_exe.as_ref().map(|exe| {
-                UciTeacher::spawn(exe, cfg_c.hash_mb).expect("spawn UCI teacher engine")
+                UciTeacher::spawn(exe, cfg_c.hash_mb, cfg_c.frc_ratio > 0.0)
+                    .expect("spawn UCI teacher engine")
             });
             let mut book_file: Option<File> = None;
             let mut local_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
@@ -1157,6 +1201,7 @@ fn main() {
                         &mut book_file,
                         &mut backend,
                         cfg_c.random_plies,
+                        cfg_c.frc_ratio,
                     )
                 };
 
@@ -1179,7 +1224,13 @@ fn main() {
                     };
                     match cfg_c.format {
                         OutputFormat::Bullet => {
-                            let rec = BulletRecord::from_board(&s.board, s.score_stm, stm_wdl);
+                            let static_ev = shamata::eval::evaluate(&s.board);
+                            let rec = BulletRecord::from_board_with_static(
+                                &s.board,
+                                s.score_stm,
+                                static_ev,
+                                stm_wdl,
+                            );
                             local_buf.extend_from_slice(&rec.to_bytes());
                         }
                         OutputFormat::Text => {
@@ -1334,5 +1385,21 @@ mod tests {
         assert!(!generate_legal_moves(&mut b2).is_empty());
         assert_eq!(b2.history.len(), 4);
         assert_eq!(b2.side, Color::Black);
+    }
+
+    #[test]
+    fn bullet_record_encodes_sharpness_and_frc_flag_in_extra1_2() {
+        init_attacks();
+        let std_b = Board::from_fen("8/8/4k3/8/8/4K3/4P3/8 w - - 17 50").unwrap();
+        assert!(!std_b.chess960);
+        let r_std = BulletRecord::from_board_with_static(&std_b, 120, 40, 2);
+        assert_eq!(r_std.extra, [17, 20, 0]);
+        assert_eq!(r_std.to_bytes()[29..32], [17, 20, 0]);
+
+        let frc_b = Board::from_fen(&Board::scharnagl_fen(0)).unwrap();
+        assert!(frc_b.chess960);
+        let r_frc = BulletRecord::from_board_with_static(&frc_b, 1500, -100, 1);
+        assert_eq!(r_frc.extra, [0, 255, 1]);
+        assert_eq!(r_frc.to_bytes()[29..32], [0, 255, 1]);
     }
 }

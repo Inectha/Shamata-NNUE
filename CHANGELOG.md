@@ -3,6 +3,26 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [0.5.0] - 2026-12-28
+
+### Chess Psychology, Styled Repertoires & Full `UCI_Chess960` (Freestyle Chess)
+- **`DynamicContempt`, `Swindle` Resistance, Clock-Shark & `ponder_budget` (`src/human.rs`, `src/search.rs`, `src/uci.rs`, `src/bin/shamata_lichess.rs`):**
+  - Added UCI `DynamicContempt` (`-100..=100`, default `0`, `0` in `Objective`, auto `+15` for `Style=Attack`, post-move `cand_mat` draw-probability scaling) via shared `HumanConfig::effective_dynamic_contempt()`.
+  - Added `compute_swindle_bonus_cp` (`-250..=-60 cp`, keeping queens `+14`, tension/`OppPressure` bonuses, widened `22 cp` GM band inside swindle zone including live play) with a **hard draw-rescue guard** (`top_obj_cp >= -25 && cand_obj_cp <= -65 => -120` + skipped in `select_move_seeded`).
+  - Added Clock-Shark (*"Tijdnood-Haai"*: active `HumanMode`, `our_clock_ms >= 30s`, `opp_clock_ms < 20s`) and transient `our_clock_ms`/`opp_clock_ms` propagation with `clock_shark_pressure` and `contempt_play` GM swap triggers strictly inside the GM band (`0` branches in `src/search.rs`).
+  - Added `ponder_budget: Arc<(AtomicU64, AtomicU64)>` syncing `HumanGM` headroom + `85%` post-ponder soft factor with strict `Ordering::Release`/`Acquire` synchronization across `uci.rs`, `search.rs`, and `shamata_lichess.rs`.
+- **Style-Weighted Polyglot Opening Repertoires (`src/book.rs`):**
+  - Added `probe_book_move_styled` and deterministic `select_styled_book_move` (`Defense`, `Practical`, `Attack`, `Balanced`) using overflow-safe `u64` math and auto-disabling in Chess960.
+  - Verified via `200g` Practical Conversion Gauntlet (`2+0.02`, `4C`, `TelemetryLog=<empty>`): **`+8.69 ± 33.62 Elo`** (`+62 =81 -57`, `51.25%`, `LOS 69.44%`, `DrawRatio 45.00%`, `0` timeouts, `0` crashes).
+- **Full `UCI_Chess960` / Freestyle Chess (`src/board.rs`, `src/movegen.rs`, `src/see.rs`, `src/syzygy.rs`, `src/nnue/{accumulator,v2}.rs`, `src/search.rs`, `src/human.rs`, `src/uci.rs`, `src/bin/shamata_lichess.rs`, `src/bin/datagen.rs`):**
+  - Implemented `Board::scharnagl_fen(0..960)`, Shredder-FEN & X-FEN parsing/writing (`Board::from_fen_ext`), pre-detected mixed Shredder/X-FEN handling, duplicate castling-right rejection, and standard-chess `e1`/`e8` guard.
+  - Unified `apply_castle_pieces`, `can_castle`, `is_pseudo_legal`, `Move::is_castle()`, `see_ge`, `Syzygy` `CastlingMode::Chess960`, and `SHNN` v1/v2 `DirtyPiece` FRC rook squares (`king-stay`, `rook-stay`, `swap`, corner castling).
+  - Emitted Chess960 `K×R` wire format via `Board::move_to_uci` consistently across UCI `bestmove`, `info pv`, TB early-exit, `SHAMATA_JSON` (incl. `headline`), commentator `info string`, telemetry, `datagen` `UciTeacher`, and `shamata_lichess` (auto-disabling Polyglot & `/standard` cloud TB in Chess960).
+  - Verified `960/960` Scharnagl FEN roundtrips, `1,000` random Chess960 fuzz games (`Finny == full == scalar`, Zobrist/phase/unmake), and **`100g` `fastchess -variant fischerandom`** (`2+0.02`, `1t`, `16MB`, `UCI_Chess960=true`, `openings_frc960.epd`): **`100/100` legal finishes (`0` illegal moves, `0` crashes, `0` time forfeits)**.
+- **Frozen 32-Byte `BulletRecord` Contract (`Docs/NNUE_SPEC.md` §8, `src/bin/datagen.rs`):**
+  - Frozen `BulletRecord.extra = [halfmove_u8, sharpness_u8, frc_flag]`, added `--frc-ratio` (finite-guarded) + Chess960 `UciTeacher` support.
+- **`shamata-bug-hunter` L3 Audit:** Caught and fixed `4× P1` (`Ordering::Acquire` on `ponder_flag`, `K×R` in `SHAMATA_JSON.headline`/commentator, swindle `22 cp` live probe band, `UciTeacher` Chess960) and `4× P2` (mixed Shredder/X-FEN pre-detection + duplicate castling check, post-move `cand_mat` contempt + swap triggers, Lichess `ponderhit` clock/headroom/`fast_stop`, `ucinewgame` preserving `chess960`) with regression tests.
+
 ## [0.4.0] - 2026-12-28
 
 ### Natural Sparring, Explainable GM, `SHAMATA_JSON` v2 & Lichess Adaptive Casual

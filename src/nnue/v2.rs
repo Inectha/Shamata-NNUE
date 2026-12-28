@@ -413,10 +413,10 @@ impl AccumulatorStackV2 {
             let (b, m) = new_bm[p_idx];
             dirty[p_idx] = if is_castle {
                 let (r_from, r_to) = match (flag, us) {
-                    (Move::FLAG_KING_CASTLE, Color::White) => (7, 5),
-                    (Move::FLAG_KING_CASTLE, Color::Black) => (63, 61),
-                    (Move::FLAG_QUEEN_CASTLE, Color::White) => (0, 3),
-                    _ => (56, 59),
+                    (Move::FLAG_KING_CASTLE, Color::White) => (board_after.castle_rooks[0], 5),
+                    (Move::FLAG_KING_CASTLE, Color::Black) => (board_after.castle_rooks[2], 61),
+                    (Move::FLAG_QUEEN_CASTLE, Color::White) => (board_after.castle_rooks[1], 3),
+                    _ => (board_after.castle_rooks[3], 59),
                 };
                 DirtyPerspV2::Add2Sub2 {
                     add1: v2_feature_index(persp, b, m, us, Piece::King, to) as u16,

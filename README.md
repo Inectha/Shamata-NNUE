@@ -27,8 +27,8 @@
 
 It runs two complementary modes on top of a single high-speed search core:
 
-1. **Pure NNUE Tournament Mode (`HumanMode = false`):** Maximum playing strength with Plain Magic Bitboards, Principal Variation Search (PVS), Lazy SMP, 4-bucket cache-line Transposition Table, Fractional LMR (`LMR_SCALE = 1024`), Multi-Table 16K Correction History, lazy ply-indexed NNUE accumulators with AVX2 `SCReLU` inference, Polyglot opening books, and 3/4/5-piece Syzygy tablebases.
-2. **Practical HumanGM & Broadcast Mode (`HumanMode = true`):** Full-strength practical move selection and human-calibrated `ObjWDL` / `HumanWDL` odds for sparring (`800–3000` Elo via `UCI_LimitStrength`), broadcast overlays (`SHAMATA_JSON`), and live Lichess bot play (`shamata_lichess`).
+1. **Pure NNUE Tournament Mode (`HumanMode = false`):** Maximum playing strength with Plain Magic Bitboards, Principal Variation Search (PVS), Lazy SMP, 4-bucket cache-line Transposition Table, Fractional LMR (`LMR_SCALE = 1024`), Multi-Table 16K Correction History, lazy ply-indexed NNUE accumulators with AVX2 `SCReLU` inference, Polyglot opening books, 3/4/5-piece Syzygy tablebases, and full **`UCI_Chess960` (Freestyle Chess)** support.
+2. **Practical HumanGM & Broadcast Mode (`HumanMode = true`):** Full-strength practical move selection (`DynamicContempt`, Swindle resistance with draw-rescue guard, Clock-Shark pressure, style-weighted Polyglot repertoires) and human-calibrated `ObjWDL` / `HumanWDL` odds for sparring (`800–3000` Elo via `UCI_LimitStrength`), broadcast overlays (`SHAMATA_JSON`), and live Lichess bot play (`shamata_lichess`).
 
 ---
 

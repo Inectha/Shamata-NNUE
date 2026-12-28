@@ -65,7 +65,7 @@ function Invoke-Bench {
     $idLine = $uciOut | Select-String "^id name Shamata NNUE "
     $capLine = $uciOut | Select-String "^info string Shamata Capabilities schema_version=2 "
     $okLine = $uciOut | Select-String "^uciok$"
-    if (-not $idLine -or -not $capLine -or -not $okLine) {
+    if (-not $idLine -or -not $capLine -or ($capLine -notmatch "chess960=true") -or -not $okLine) {
         throw "UCI handshake/capability verification failed: $($uciOut -join '; ')"
     }
     $sjOut = "uci`nsetoption name BroadcastJson value true`nisready`nposition startpos`ngo depth 4" | & $exe
@@ -102,7 +102,7 @@ function Invoke-Fastchess([bool]$UseSprt) {
     $tc = "{0:0.##}+{1:0.##}" -f $BaseSec, $IncSec
 
     # Explicitly disable TelemetryLog on both sides to guarantee lock-free parallel SPRT
-    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-0.4.0", "option.TelemetryLog=<empty>")
+    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-0.5.0", "option.TelemetryLog=<empty>")
     $eng2Opts = @("cmd=$baseExe", "name=Shamata-0.20.0", "option.TelemetryLog=<empty>")
     if ($EvalFile -and $EvalFile.Trim().Length -gt 0) {
         $evalResolved = (Resolve-Path $EvalFile).Path

@@ -52,6 +52,10 @@ fn least_valuable_attacker(board: &Board, side: Color, attackers: Bitboard) -> O
 
 /// Returns true if the Static Exchange Evaluation of `mv` is >= `threshold`.
 pub fn see_ge(board: &Board, mv: Move, threshold: i32) -> bool {
+    // Castling (including Chess960 KxR wire encoding) is never a material capture.
+    if mv.is_castle() {
+        return 0 >= threshold;
+    }
     let from = mv.from_sq();
     let to = mv.to_sq();
     let flag = mv.flag();

@@ -1109,7 +1109,7 @@ impl<'a> Searcher<'a> {
             .limits
             .ponder
             .as_ref()
-            .is_some_and(|p| p.load(Ordering::Relaxed));
+            .is_some_and(|p| p.load(Ordering::Acquire));
         self.mate_found = false;
         self.local_nodes = 0;
         self.flushed_nodes = 0;
@@ -1316,7 +1316,7 @@ impl<'a> Searcher<'a> {
                 final_lines = iter_lines;
 
                 if self.limits.emit_info {
-                    self.print_uci_info(depth, &final_lines, wdl_material);
+                    self.print_uci_info(board, depth, &final_lines, wdl_material);
                 }
 
                 if self.aborted {
@@ -1357,7 +1357,7 @@ impl<'a> Searcher<'a> {
                         .limits
                         .ponder
                         .as_ref()
-                        .is_some_and(|p| p.load(Ordering::Relaxed))
+                        .is_some_and(|p| p.load(Ordering::Acquire))
                     {
                         self.finish_ponder();
                     }
@@ -1450,7 +1450,7 @@ impl<'a> Searcher<'a> {
         (q_ev, static_ev)
     }
 
-    fn print_uci_info(&self, depth: u8, lines: &[PvLine], wdl_material: u32) {
+    fn print_uci_info(&self, board: &Board, depth: u8, lines: &[PvLine], wdl_material: u32) {
         let elapsed_ms = self.start.elapsed().as_millis().max(1) as u64;
         let total_nodes = self
             .shared_nodes
@@ -1471,7 +1471,7 @@ impl<'a> Searcher<'a> {
             let pv_str: String = line
                 .pv
                 .iter()
-                .map(|m| m.to_uci())
+                .map(|m| board.move_to_uci(*m))
                 .collect::<Vec<_>>()
                 .join(" ");
 
@@ -1547,7 +1547,7 @@ impl<'a> Searcher<'a> {
                         .limits
                         .ponder
                         .as_ref()
-                        .is_some_and(|p| p.load(Ordering::Relaxed))
+                        .is_some_and(|p| p.load(Ordering::Acquire))
                     {
                         self.finish_ponder();
                         if self.mate_found && self.limits.soft_time_ms.is_some() {
