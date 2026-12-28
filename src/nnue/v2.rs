@@ -588,6 +588,75 @@ pub fn evaluate_board_full_v2(board: &Board, weights: &NnueWeightsV2) -> i32 {
     )
 }
 
+/// Root-only counterfactual `SHNN` v2 piece attribution (`acc - W[feat]` with frozen `output_bucket`).
+/// Positive `delta_cp` means the piece improves the side-to-move's evaluation; negative helps the opponent.
+pub fn piece_attribution_v2(
+    board: &Board,
+    weights: &NnueWeightsV2,
+) -> Vec<super::PieceAttribution> {
+    let mut vals_w = [0i16; V2_HL];
+    let mut vals_b = [0i16; V2_HL];
+    let (wb, wm) = king_bucket_and_mirror(Color::White, king_sq(board, Color::White));
+    let (bb, bm) = king_bucket_and_mirror(Color::Black, king_sq(board, Color::Black));
+    refresh_perspective_full_v2(&mut vals_w, board, weights, Color::White, wb as u8, wm);
+    refresh_perspective_full_v2(&mut vals_b, board, weights, Color::Black, bb as u8, bm);
+
+    let out_b = output_bucket(board.all_occupied.count_ones());
+    let (stm_base, ntm_base) = if board.side == Color::White {
+        (&vals_w, &vals_b)
+    } else {
+        (&vals_b, &vals_w)
+    };
+    let base_cp = simd::forward_n::<V2_HL>(
+        stm_base,
+        ntm_base,
+        &weights.output_stm[out_b],
+        &weights.output_ntm[out_b],
+        weights.output_biases[out_b],
+    );
+
+    let mut out = Vec::with_capacity(30);
+    let mut tmp_w = [0i16; V2_HL];
+    let mut tmp_b = [0i16; V2_HL];
+
+    for sq in 0..64u8 {
+        let Some((color, piece)) = board.mailbox[sq as usize] else {
+            continue;
+        };
+        if piece == Piece::King {
+            continue;
+        }
+        tmp_w.copy_from_slice(&vals_w);
+        tmp_b.copy_from_slice(&vals_b);
+        let fw = v2_feature_index(Color::White, wb as u8, wm, color, piece, sq);
+        let fb = v2_feature_index(Color::Black, bb as u8, bm, color, piece, sq);
+        for i in 0..V2_HL {
+            tmp_w[i] = tmp_w[i].wrapping_sub(weights.feature_weights[fw][i]);
+            tmp_b[i] = tmp_b[i].wrapping_sub(weights.feature_weights[fb][i]);
+        }
+        let (stm_t, ntm_t) = if board.side == Color::White {
+            (&tmp_w, &tmp_b)
+        } else {
+            (&tmp_b, &tmp_w)
+        };
+        let without_cp = simd::forward_n::<V2_HL>(
+            stm_t,
+            ntm_t,
+            &weights.output_stm[out_b],
+            &weights.output_ntm[out_b],
+            weights.output_biases[out_b],
+        );
+        out.push(super::PieceAttribution {
+            sq,
+            color,
+            piece,
+            delta_cp: base_cp - without_cp,
+        });
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.delta_cp.abs()));
+    out
+}
+
 /// Deterministic generator for a valid `SHNN` v2 bootstrap buffer (`14,181,968` bytes).
 /// Used for unit tests and the M2 `>= 1.90M NPS` speed-gate benchmark.
 pub fn build_bootstrap_v2_bytes() -> Vec<u8> {

@@ -13,7 +13,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::board::Board;
 use crate::book::probe_book_move;
 use crate::human::{
-    compute_objective_wdl_with_material, decide_human_move, HumanConfig, HumanDecision,
+    compute_objective_wdl_with_material, decide_human_move, decide_human_move_fast_stop,
+    HumanConfig, HumanDecision,
 };
 use crate::movegen::perft;
 use crate::search::{
@@ -52,8 +53,14 @@ impl Default for EngineOptions {
     }
 }
 
-fn stop_and_join(stop_flag: &Arc<AtomicBool>, handle: &mut Option<JoinHandle<()>>) {
+fn stop_and_join(
+    stop_flag: &Arc<AtomicBool>,
+    abort_silent: &Arc<AtomicBool>,
+    handle: &mut Option<JoinHandle<()>>,
+    silent: bool,
+) {
     if let Some(h) = handle.take() {
+        abort_silent.store(silent, Ordering::Relaxed);
         stop_flag.store(true, Ordering::Relaxed);
         let _ = h.join();
     }
@@ -107,6 +114,27 @@ pub fn resolve_post_search_move(
     } else if human_cfg.wants_studio_telemetry() {
         let mut eval_board = search_board.clone();
         let decision = decide_human_move(&mut eval_board, result, tt, human_cfg, false);
+        (result.best_move, Some(decision))
+    } else {
+        (result.best_move, None)
+    }
+}
+
+/// Fast post-`stop` variant: skips heavy risk/threat probes so `bestmove` returns promptly
+/// while still emitting final `live: false` `SHAMATA_JSON` (with `< 40 us` `piece_eval`) when requested.
+pub fn resolve_post_search_move_fast(
+    search_board: &Board,
+    result: &SearchResult,
+    tt: &TranspositionTable,
+    human_cfg: &HumanConfig,
+) -> (Move, Option<HumanDecision>) {
+    if human_cfg.is_active() {
+        let mut eval_board = search_board.clone();
+        let decision = decide_human_move_fast_stop(&mut eval_board, result, tt, human_cfg);
+        (decision.chosen_move, Some(decision))
+    } else if human_cfg.wants_studio_telemetry() {
+        let mut eval_board = search_board.clone();
+        let decision = decide_human_move_fast_stop(&mut eval_board, result, tt, human_cfg);
         (result.best_move, Some(decision))
     } else {
         (result.best_move, None)
@@ -211,6 +239,7 @@ pub fn run_uci_loop() {
             .ok()
             .map(Arc::new);
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let abort_silent = Arc::new(AtomicBool::new(false));
     let ponder_flag = Arc::new(AtomicBool::new(false));
     let mut search_handle: Option<JoinHandle<()>> = None;
 
@@ -249,6 +278,13 @@ pub fn run_uci_loop() {
                     "option name SparringFocus type combo default Normal var Normal var TestDefense var TestEndgame var TestTactics"
                 );
                 println!("option name TimePressure type spin default 0 min 0 max 100");
+                println!("option name HumanPacing type check default false");
+                let net = crate::nnue::active_network();
+                println!(
+                    "info string Shamata Capabilities schema_version=2 eval_net={} simd={}",
+                    net.name,
+                    crate::nnue::active_simd_tier()
+                );
                 println!("uciok");
             }
             "isready" => {
@@ -256,14 +292,14 @@ pub fn run_uci_loop() {
             }
             "stop" => {
                 ponder_flag.store(false, Ordering::Relaxed);
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, false);
             }
             "ponderhit" => {
                 ponder_flag.store(false, Ordering::Relaxed);
             }
             "ucinewgame" => {
                 ponder_flag.store(false, Ordering::Relaxed);
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
                 tt.clear();
                 if let Ok(mut p) = pool.lock() {
                     p.clear();
@@ -271,7 +307,7 @@ pub fn run_uci_loop() {
                 board = Board::startpos();
             }
             "setoption" => {
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
                 let prev_hash = options.hash_mb;
                 let prev_threads = options.threads;
                 let prev_syzygy = options.syzygy_path.clone();
@@ -335,15 +371,16 @@ pub fn run_uci_loop() {
                 }
             }
             "position" => {
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
                 parse_position(&mut board, tokens);
             }
             "go" => {
                 ponder_flag.store(false, Ordering::Relaxed);
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
+                abort_silent.store(false, Ordering::Relaxed);
                 stop_flag.store(false, Ordering::Relaxed);
 
-                let (raw_limits, is_infinite, is_ponder, auto_tp) =
+                let (raw_limits, is_infinite, is_ponder, auto_tp, our_time_ms) =
                     parse_go(&board, &options, tokens);
                 if is_ponder {
                     ponder_flag.store(true, Ordering::Relaxed);
@@ -435,6 +472,7 @@ pub fn run_uci_loop() {
                 let pool_clone = pool.clone();
                 let threads = options.threads;
                 let stop_clone = stop_flag.clone();
+                let abort_silent_clone = abort_silent.clone();
                 let ponder_clone = ponder_flag.clone();
                 let log_path_clone = resolve_telemetry_log_path(&options.telemetry_log);
 
@@ -466,8 +504,39 @@ pub fn run_uci_loop() {
                         thread::sleep(std::time::Duration::from_millis(5));
                     }
 
-                    let (final_move, _) =
-                        resolve_post_search_move(&search_board, &result, &tt_for_human, &human_cfg);
+                    let (final_move, decision_opt) = if abort_silent_clone.load(Ordering::Relaxed) {
+                        (result.best_move, None)
+                    } else if stop_clone.load(Ordering::Relaxed) {
+                        resolve_post_search_move_fast(
+                            &search_board,
+                            &result,
+                            &tt_for_human,
+                            &human_cfg,
+                        )
+                    } else {
+                        resolve_post_search_move(&search_board, &result, &tt_for_human, &human_cfg)
+                    };
+
+                    if !is_infinite && human_cfg.human_pacing && !stop_clone.load(Ordering::Relaxed)
+                    {
+                        if let Some(ref dec) = decision_opt {
+                            let legal_cnt =
+                                crate::movegen::generate_legal_moves(&mut search_board.clone())
+                                    .len();
+                            let elapsed_ms = think_start.elapsed().as_millis() as u64;
+                            let delay_ms = crate::human::compute_human_pacing_delay_ms(
+                                &human_cfg,
+                                &result,
+                                dec,
+                                our_time_ms,
+                                legal_cnt,
+                                elapsed_ms,
+                            );
+                            if delay_ms > 0 {
+                                let _ = crate::human::sleep_human_pacing(delay_ms, &stop_clone);
+                            }
+                        }
+                    }
 
                     let think_ms = think_start.elapsed().as_millis() as u64;
                     println!("bestmove {}", final_move.to_uci());
@@ -483,7 +552,7 @@ pub fn run_uci_loop() {
                 }));
             }
             "bench" => {
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
                 let depth = tokens
                     .next()
                     .and_then(|s| s.parse::<u8>().ok())
@@ -491,7 +560,7 @@ pub fn run_uci_loop() {
                 run_bench(depth, options.threads);
             }
             "perft" => {
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
                 let depth = tokens
                     .next()
                     .and_then(|s| s.parse::<u8>().ok())
@@ -502,7 +571,7 @@ pub fn run_uci_loop() {
                 println!("perft({depth}) = {nodes} nodes in {elapsed_ms} ms");
             }
             "quit" => {
-                stop_and_join(&stop_flag, &mut search_handle);
+                stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
                 break;
             }
             _ => {}
@@ -622,7 +691,7 @@ fn parse_go<'a>(
     board: &Board,
     options: &EngineOptions,
     mut tokens: impl Iterator<Item = &'a str>,
-) -> (SearchLimits, bool, bool, u8) {
+) -> (SearchLimits, bool, bool, u8, Option<u64>) {
     let mut depth: Option<u8> = None;
     let mut movetime: Option<u64> = None;
     let mut wtime: Option<u64> = None;
@@ -667,6 +736,12 @@ fn parse_go<'a>(
         (Some(1000), Some(2000), 0)
     };
 
+    let pacing_clock_ms =
+        if infinite || movetime.is_some() || depth.is_some() || max_nodes.is_some() {
+            None
+        } else {
+            our_time
+        };
     (
         SearchLimits {
             max_depth: depth.unwrap_or(MAX_DEPTH).clamp(1, MAX_DEPTH),
@@ -683,6 +758,7 @@ fn parse_go<'a>(
         infinite,
         ponder,
         auto_tp,
+        pacing_clock_ms,
     )
 }
 
@@ -720,9 +796,11 @@ fn parse_setoption(cmd: &str, options: &mut EngineOptions) {
             }
         }
         "SyzygyPath" => {
-            if value != "<empty>" {
-                options.syzygy_path = value.to_string();
-            }
+            options.syzygy_path = if value.is_empty() || value.eq_ignore_ascii_case("<empty>") {
+                String::new()
+            } else {
+                value.to_string()
+            };
         }
         "EvalFile" => {
             if value.is_empty() || value.eq_ignore_ascii_case("<empty>") {
@@ -754,6 +832,7 @@ fn parse_setoption(cmd: &str, options: &mut EngineOptions) {
                 options.human.time_pressure = tp.clamp(0, 100);
             }
         }
+        "HumanPacing" => options.human.human_pacing = value.eq_ignore_ascii_case("true"),
         _ => {}
     }
 }
@@ -927,7 +1006,7 @@ mod tests {
 
         let board = Board::startpos();
         let tokens = "depth 4".split_whitespace();
-        let (raw, is_inf, is_ponder, _) = parse_go(&board, &options, tokens);
+        let (raw, is_inf, is_ponder, _, _) = parse_go(&board, &options, tokens);
         assert!(!is_inf);
         assert!(!is_ponder);
 
@@ -956,7 +1035,7 @@ mod tests {
             "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQK2R w KQkq - 2 6",
         )
         .unwrap();
-        let (raw_limits, is_infinite, _, _) =
+        let (raw_limits, is_infinite, _, _, _) =
             parse_go(&board, &options, "depth 5".split_whitespace());
         let mut limits = options.human.adjust_limits(raw_limits);
         limits.emit_info = false;
@@ -1075,5 +1154,56 @@ mod tests {
         let (final_mv, decision) = resolve_post_search_move(&board, &tb_res, &tt, &cfg);
         assert_eq!(final_mv, tb_mv);
         assert!(decision.is_some());
+    }
+
+    #[test]
+    fn setoption_syzygy_path_empty_clears_runtime_tablebase_path() {
+        let mut opts = EngineOptions::default();
+        assert_eq!(opts.syzygy_path, "syzygy");
+        parse_setoption("setoption name SyzygyPath value <empty>", &mut opts);
+        assert!(opts.syzygy_path.is_empty());
+        parse_setoption("setoption name SyzygyPath value C:\\tb", &mut opts);
+        assert_eq!(opts.syzygy_path, "C:\\tb");
+        parse_setoption("setoption name SyzygyPath value ", &mut opts);
+        assert!(opts.syzygy_path.is_empty());
+    }
+
+    #[test]
+    fn uci_stress_zero_wtime_single_legal_multipv5_and_human_pacing_default_false() {
+        crate::attacks::init_attacks();
+        let mut opts = EngineOptions::default();
+        assert!(!opts.human.human_pacing, "HumanPacing must default false");
+        parse_setoption("setoption name HumanPacing value true", &mut opts);
+        assert!(opts.human.human_pacing);
+        assert!(
+            !opts.human.is_active(),
+            "HumanPacing alone must not activate HumanMode"
+        );
+
+        let zero_budget = compute_move_budget(0, Some(0), 0, 30, None, 1);
+        assert!(zero_budget.soft_ms >= 15);
+        assert!(zero_budget.hard_ms >= zero_budget.soft_ms);
+
+        // Exactly 1 legal move: Kh8 is checked by Nf7, escapes blocked by Rg8/Pg7/Ph7,
+        // and only Rf8xf7 can capture the checking knight.
+        let mut single_board = Board::from_fen("5rrk/5Npp/8/8/8/8/8/6K1 b - - 0 1").unwrap();
+        let legal = crate::movegen::generate_legal_moves(&mut single_board);
+        assert_eq!(legal.len(), 1);
+        assert_eq!(legal[0].to_uci(), "f8f7");
+
+        parse_setoption("setoption name MultiPV value 5", &mut opts);
+        parse_setoption("setoption name BroadcastJson value true", &mut opts);
+        opts.human.emit_commentary = false;
+        let (raw, _, _, _, clock_ms) = parse_go(&single_board, &opts, "depth 3".split_whitespace());
+        assert_eq!(clock_ms, None);
+        let tt = Arc::new(TranspositionTable::new(4));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut lim = opts.human.adjust_limits(raw);
+        lim.emit_info = false;
+        let res = run_parallel_search(&single_board, tt.clone(), 1, lim, stop, None);
+        let (mv, dec_opt) = resolve_post_search_move(&single_board, &res, &tt, &opts.human);
+        assert_eq!(mv.to_uci(), "f8f7");
+        let dec = dec_opt.expect("BroadcastJson decision");
+        assert_eq!(dec.candidates.len(), 1);
     }
 }

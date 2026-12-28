@@ -31,6 +31,7 @@ pub struct HumanConfig {
     pub show_wdl: bool,
     pub broadcast_json: bool,
     pub emit_commentary: bool,
+    pub human_pacing: bool,
 }
 
 impl Default for HumanConfig {
@@ -45,6 +46,7 @@ impl Default for HumanConfig {
             show_wdl: false,
             broadcast_json: false,
             emit_commentary: true,
+            human_pacing: false,
         }
     }
 }
@@ -71,10 +73,30 @@ impl HumanConfig {
 
         let fast_clock = limits.soft_time_ms.is_some_and(|s| s < 750);
         let scramble_clock = limits.soft_time_ms.is_some_and(|s| s < 200);
-        let min_mpv = if self.limit_strength && self.elo < 1800 {
+        let ultra_scramble = !self.broadcast_json
+            && (limits.hard_time_ms.is_some_and(|h| h < 90)
+                || limits.soft_time_ms.is_some_and(|s| s < 55));
+        let tight_scramble = !self.broadcast_json
+            && (limits.hard_time_ms.is_some_and(|h| h < 220)
+                || limits.soft_time_ms.is_some_and(|s| s < 120));
+        let min_mpv = if ultra_scramble {
+            if self.limit_strength {
+                2
+            } else {
+                1
+            }
+        } else if tight_scramble {
+            if self.limit_strength {
+                3
+            } else {
+                1
+            }
+        } else if self.limit_strength && self.elo < 1800 {
             6
         } else if (self.limit_strength && self.elo < 2200) || self.time_pressure >= 40 {
             5
+        } else if self.limit_strength && self.elo < 2400 {
+            4
         } else if self.limit_strength {
             2
         } else if scramble_clock && !self.broadcast_json {
@@ -87,13 +109,16 @@ impl HumanConfig {
         limits.multi_pv = limits.multi_pv.max(min_mpv);
 
         if self.limit_strength {
+            // 6-ply minimum floor avoids blunt 1-move tactical blindness even at club Elo (800..1349)
+            // while cleanly differentiating blitz tiers through 2550+.
             let elo_depth: u8 = match self.elo {
-                0..=1499 => 4,
-                1500..=1899 => 10,
-                1900..=2149 => 15,
-                2150..=2399 => 18,
-                2400..=2649 => 21,
-                2650..=2849 => 25,
+                0..=1349 => 6,
+                1350..=1649 => 7,
+                1650..=1949 => 8,
+                1950..=2149 => 9,
+                2150..=2349 => 10,
+                2350..=2549 => 13,
+                2550..=2749 => 18,
                 _ => 60,
             };
             limits.max_depth = limits.max_depth.min(elo_depth);
@@ -102,6 +127,19 @@ impl HumanConfig {
         if self.time_pressure >= 60 {
             let cap = if self.time_pressure >= 85 { 5 } else { 7 };
             limits.max_depth = limits.max_depth.min(cap);
+        }
+
+        // Reserve post-search headroom for HumanGM / Studio probes on timed searches (`Objective` returned early above).
+        if let Some(h) = limits.hard_time_ms {
+            let safe_hard = if h > 160 {
+                (h * 85 / 100).min(h.saturating_sub(22))
+            } else {
+                (h * 72 / 100).max(8)
+            };
+            limits.hard_time_ms = Some(safe_hard);
+            if let Some(s) = limits.soft_time_ms {
+                limits.soft_time_ms = Some((s * 85 / 100).clamp(8, safe_hard));
+            }
         }
 
         limits
@@ -205,6 +243,7 @@ pub struct CandidateReport {
     pub root_nodes: u64,
     pub trades_queen: bool,
     pub is_computer_move: bool,
+    pub theme: &'static str,
     pub reason: String,
 }
 
@@ -215,6 +254,8 @@ pub struct HumanDecision {
     pub sharpness_score: i32,
     pub obj_wdl: (u16, u16, u16),
     pub human_wdl: (u16, u16, u16),
+    pub threat_move: Option<Move>,
+    pub piece_eval: Vec<crate::nnue::PieceAttribution>,
     pub candidates: Vec<CandidateReport>,
 }
 
@@ -274,12 +315,36 @@ pub fn decide_human_move(
     config: &HumanConfig,
     live_update: bool,
 ) -> HumanDecision {
+    decide_human_move_inner(board, result, tt, config, live_update, false)
+}
+
+/// Lightweight post-`stop` variant: skips extra risk/threat search probes (`< 1 ms`) while still
+/// running `select_move`, `< 40 us` root `piece_eval`, and emitting the final `live: false` `SHAMATA_JSON`.
+pub fn decide_human_move_fast_stop(
+    board: &mut Board,
+    result: &SearchResult,
+    tt: &TranspositionTable,
+    config: &HumanConfig,
+) -> HumanDecision {
+    decide_human_move_inner(board, result, tt, config, false, true)
+}
+
+fn decide_human_move_inner(
+    board: &mut Board,
+    result: &SearchResult,
+    tt: &TranspositionTable,
+    config: &HumanConfig,
+    live_update: bool,
+    fast_stop: bool,
+) -> HumanDecision {
     if result.pv_lines.is_empty() {
         return HumanDecision {
             chosen_move: result.best_move,
             sharpness_score: 0,
             obj_wdl: (0, 1000, 0),
             human_wdl: (0, 1000, 0),
+            threat_move: None,
+            piece_eval: Vec::new(),
             candidates: Vec::new(),
         };
     }
@@ -338,8 +403,18 @@ pub fn decide_human_move(
             && result.pv_lines[1].depth >= top_depth
             && top_obj_cp.abs() <= MATE_THRESHOLD
             && (top_obj_cp - result.pv_lines[1].score) <= GM_MAX_DROP_CP);
-    // For live intermediate updates or fast time controls, limit risk probes to top 3 candidates for speed
-    let max_candidates = if live_update || (config.limit_strength && result.nodes < 80_000) {
+    let scramble_skip_probes = !config.broadcast_json
+        && !live_update
+        && result.move_budget_ms > 0
+        && result.move_budget_ms < 90;
+    let fast_budget_probes = !config.broadcast_json
+        && !live_update
+        && result.move_budget_ms > 0
+        && result.move_budget_ms < 240;
+    // For live intermediate updates or fast time controls, cap risk probes to avoid clock forfeits.
+    let max_candidates = if fast_budget_probes {
+        2
+    } else if live_update || (config.limit_strength && result.nodes < 80_000) {
         3
     } else {
         result.pv_lines.len()
@@ -369,14 +444,18 @@ pub fn decide_human_move(
 
         let volatility_cp = trajectory.map_or(0, compute_ply_oscillation_cp);
 
-        let skip_probe_fastpath = full_gm_strength
-            && !config.broadcast_json
-            && !live_update
-            && (!gm_tiebreak_active || (top_obj_cp - obj) > GM_MAX_DROP_CP);
+        let skip_probe_fastpath = fast_stop
+            || scramble_skip_probes
+            || (full_gm_strength
+                && !config.broadcast_json
+                && !live_update
+                && (!gm_tiebreak_active || (top_obj_cp - obj) > GM_MAX_DROP_CP));
         let distant_non_broadcast =
             full_gm_strength && !config.broadcast_json && (top_obj_cp - obj) > 60;
         let base_cap = result.depth.max(3);
-        let (opp_probe_depth, own_probe_depth, probe_node_budget) = if live_update {
+        let (opp_probe_depth, own_probe_depth, probe_node_budget) = if fast_budget_probes {
+            (base_cap.min(4), base_cap.min(4), 1_000u64)
+        } else if live_update {
             (base_cap.min(6), base_cap.min(5), 4_000u64)
         } else if full_gm_strength && !config.broadcast_json && result.nodes < 250_000 {
             (base_cap.min(5), base_cap.min(5), 2_000u64)
@@ -493,6 +572,18 @@ pub fn decide_human_move(
         let is_pawn_push = board.mailbox[mv.from_sq() as usize]
             .is_some_and(|(_, p)| p == Piece::Pawn)
             && matches!(mv.to_sq() / 8, 1 | 6);
+        let theme = classify_move_theme(
+            board,
+            mv,
+            is_computer_move,
+            gives_check,
+            trades_queen,
+            is_castle,
+            is_pawn_push,
+            opp_gap,
+            own_gap,
+            tension_cp,
+        );
         let reason = if is_computer_move {
             format!(
                 "Fragile tightrope (own gap {}cp, vol {}cp)",
@@ -517,7 +608,12 @@ pub fn decide_human_move(
         } else if own_gap >= 150 {
             "Narrow tightrope defense".to_string()
         } else {
-            "Solid positional move".to_string()
+            match theme {
+                "open_file_7th" => "Rook to 7th rank / open file".to_string(),
+                "outpost" => "Minor piece outpost / improvement".to_string(),
+                "central_control" => "Central space / control".to_string(),
+                _ => "Solid positional move".to_string(),
+            }
         };
 
         reports.push(CandidateReport {
@@ -536,6 +632,7 @@ pub fn decide_human_move(
             root_nodes,
             trades_queen,
             is_computer_move,
+            theme,
             reason,
         });
     }
@@ -563,6 +660,20 @@ pub fn decide_human_move(
     let human_wdl =
         compute_human_wdl_with_material(result.score, wdl_mat, sharpness_score, effective_elo, tp);
 
+    // Lightweight isolated null-move threat probe (read-only w.r.t. main TT; only in non-live, non-stopped BroadcastJson).
+    let threat_move = if config.broadcast_json && !live_update && !fast_stop {
+        probe_null_move_threat(board, result.score, &pinned_net, &local_stop, &local_nodes)
+    } else {
+        None
+    };
+
+    // Root-only counterfactual NNUE piece attribution (frozen output_bucket; only in non-live BroadcastJson).
+    let piece_eval = if config.broadcast_json && !live_update {
+        crate::nnue::piece_attribution(board, &pinned_net)
+    } else {
+        Vec::new()
+    };
+
     if config.emit_commentary {
         emit_commentator_report(
             config,
@@ -574,6 +685,8 @@ pub fn decide_human_move(
             human_wdl,
             live_update,
             &pinned_net.name,
+            threat_move,
+            &piece_eval,
         );
     }
 
@@ -582,8 +695,120 @@ pub fn decide_human_move(
         sharpness_score,
         obj_wdl,
         human_wdl,
+        threat_move,
+        piece_eval,
         candidates: reports,
     }
+}
+
+/// Runs a tiny isolated null-move threat probe without touching the main TT (`0%` cost to Objective/blitz).
+/// Uses a relative threat swing (`res.score + root_score >= 80 || res.score > MATE_THRESHOLD`)
+/// so already-lost positions don't flag quiet moves and already-winning positions still detect counter-threats.
+fn probe_null_move_threat(
+    board: &mut Board,
+    root_score: i32,
+    pinned_net: &Arc<NnueNetwork>,
+    stop: &Arc<AtomicBool>,
+    nodes: &Arc<AtomicU64>,
+) -> Option<Move> {
+    if board.in_check(board.side) || !board.has_non_pawn_material(board.side) {
+        return None;
+    }
+    let threat_tt = TranspositionTable::new(1);
+    let mut mem = Box::new(SearchMemory::new());
+    let (old_ep, old_hash) = board.make_null_move();
+    nodes.store(0, Ordering::Relaxed);
+    let res = {
+        let mut s = Searcher::new_with_mem(
+            &threat_tt,
+            SearchLimits {
+                max_depth: 4,
+                max_nodes: Some(2_500),
+                multi_pv: 1,
+                emit_info: false,
+                ..Default::default()
+            },
+            stop.clone(),
+            None,
+            nodes.clone(),
+            0,
+            None,
+            &mut mem,
+        );
+        s.pin_nnue(Arc::clone(pinned_net));
+        s.search(board, None)
+    };
+    board.unmake_null_move(old_ep, old_hash);
+    let threat_swing = res.score.saturating_add(root_score);
+    if res.best_move != Move::NONE && (threat_swing >= 80 || res.score > MATE_THRESHOLD) {
+        Some(res.best_move)
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_move_theme(
+    board: &Board,
+    mv: Move,
+    is_computer_move: bool,
+    gives_check: bool,
+    trades_queen: bool,
+    is_castle: bool,
+    is_pawn_push: bool,
+    opp_gap: i32,
+    own_gap: i32,
+    tension_cp: i32,
+) -> &'static str {
+    if is_computer_move {
+        return "tightrope";
+    }
+    if opp_gap >= 130 {
+        return "prophylaxis";
+    }
+    if gives_check {
+        return "king_attack";
+    }
+    if trades_queen {
+        return "queen_trade";
+    }
+    if is_castle {
+        return "castling";
+    }
+    if mv.is_promotion() || is_pawn_push {
+        return "passed_pawn";
+    }
+    if tension_cp >= 120 {
+        return "tactical_complication";
+    }
+    if mv.is_capture() {
+        return "material_exchange";
+    }
+    if own_gap >= 150 {
+        return "tightrope";
+    }
+    if let Some((color, piece)) = board.mailbox[mv.from_sq() as usize] {
+        let to_rank = rank_of(mv.to_sq());
+        let to_file = file_of(mv.to_sq());
+        let rel_rank = if color == crate::types::Color::White {
+            to_rank
+        } else {
+            7 - to_rank
+        };
+        if piece == Piece::Rook && rel_rank == 6 {
+            return "open_file_7th";
+        }
+        if matches!(piece, Piece::Knight | Piece::Bishop)
+            && matches!(rel_rank, 4 | 5)
+            && matches!(to_file, 2..=5)
+        {
+            return "outpost";
+        }
+        if matches!(to_rank, 3 | 4) && matches!(to_file, 2..=5) {
+            return "central_control";
+        }
+    }
+    "positional"
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,14 +1014,152 @@ fn compute_style_bonus(
 /// Maximum centipawn concession allowed on full Super-GM strength (`!UCI_LimitStrength && TimePressure < 40`).
 pub const GM_MAX_DROP_CP: i32 = 12;
 
+/// Root-only `Eval-Jitter` amplitude (cp) for realistic positional inaccuracies under `UCI_LimitStrength`.
+/// Strictly zero at GM strength (`elo >= 2450`).
+#[inline]
+pub fn eval_jitter_amplitude_cp(elo: u16, tension_cp: i32) -> i32 {
+    let clamped = elo.clamp(800, 3000) as i32;
+    if clamped >= 2450 {
+        return 0;
+    }
+    let gap = 2450 - clamped;
+    // Quiet positions: subtle 15..=45 cp positional drift; sharp positions widen spread gradually.
+    let quiet_amp = 4 + (gap * 38) / 1650;
+    let tension_extra = (tension_cp.max(0) - 60).max(0) / 5;
+    (quiet_amp + tension_extra).clamp(0, 95)
+}
+
+/// Pure deterministic root-only `Eval-Jitter` perturbation (zero impact on forced mates or `amplitude <= 0`).
+#[inline]
+pub fn apply_root_eval_jitter(base_cp: i32, amplitude_cp: i32, seed: u64) -> i32 {
+    if amplitude_cp <= 0 || base_cp.abs() > MATE_THRESHOLD {
+        return base_cp;
+    }
+    let mut x = seed ^ 0xA076_1D64_78BD_642F;
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    let span = (amplitude_cp as u64) * 2 + 1;
+    let offset = (x % span) as i32 - amplitude_cp;
+    (base_cp + offset).clamp(-MATE_THRESHOLD, MATE_THRESHOLD)
+}
+
+/// `DiscoveryDepth` blind-spot penalty (cp) for deep quiet tactics / Zwischenzugs under `UCI_LimitStrength`.
+/// Never penalizes GM strength (`elo >= 2350`) or straightforward captures/recaptures (`0%` search cost).
+#[inline]
+pub fn discovery_depth_penalty_cp(
+    elo: u16,
+    depth_jump_cp: i32,
+    root_nodes_share_pct: u64,
+    is_capture: bool,
+) -> i32 {
+    let clamped = elo.clamp(800, 3000) as i32;
+    if clamped >= 2350 || is_capture {
+        return 0;
+    }
+    let raw_signal = if depth_jump_cp >= 45 {
+        (depth_jump_cp - 30).min(120)
+    } else if depth_jump_cp >= 25 && root_nodes_share_pct <= 12 {
+        (depth_jump_cp - 10).min(60)
+    } else {
+        0
+    };
+    if raw_signal == 0 {
+        return 0;
+    }
+    let elo_scale = (2350 - clamped).min(1550);
+    ((raw_signal * elo_scale) / 3100).clamp(0, 60)
+}
+
+/// Computes an optional interruptible `HumanPacing` think delay (ms).
+/// Always returns `0` for `Objective`, low clocks (`< 25s`), single legal move, TB hits,
+/// forced mates, or when `human_pacing == false` (single-owner default to avoid double GUI delay).
+pub fn compute_human_pacing_delay_ms(
+    config: &HumanConfig,
+    result: &SearchResult,
+    decision: &HumanDecision,
+    our_time_ms: Option<u64>,
+    legal_move_count: usize,
+    elapsed_ms: u64,
+) -> u64 {
+    if !config.human_pacing
+        || !config.is_active()
+        || legal_move_count <= 1
+        || result.tb_hit
+        || result.score.abs() > MATE_THRESHOLD
+    {
+        return 0;
+    }
+    let Some(remaining_ms) = our_time_ms else {
+        return 0;
+    };
+    if remaining_ms < 25_000 {
+        return 0;
+    }
+    let root_gap = if result.pv_lines.len() >= 2 {
+        (result.pv_lines[0].score - result.pv_lines[1].score).max(0)
+    } else {
+        200
+    };
+    let max_tension = decision
+        .candidates
+        .iter()
+        .map(|c| c.tension_cp)
+        .max()
+        .unwrap_or(0);
+    let raw_target = if root_gap >= 160 && max_tension < 50 {
+        320
+    } else {
+        450 + (decision.sharpness_score.clamp(0, 100) as u64) * 9
+            + (max_tension.clamp(0, 250) as u64) * 2
+            + ((120 - root_gap.min(120)) as u64) * 3
+    };
+    let cap_ms = (remaining_ms / 30).min(2_000);
+    raw_target.min(cap_ms).saturating_sub(elapsed_ms).min(2_000)
+}
+
+/// Sleeps up to `delay_ms` while polling `stop_flag` every `<= 5 ms`.
+/// Returns `true` if the full delay elapsed, `false` if interrupted by `stop_flag`.
+pub fn sleep_human_pacing(delay_ms: u64, stop_flag: &AtomicBool) -> bool {
+    let mut waited = 0u64;
+    while waited < delay_ms {
+        if stop_flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        let step = (delay_ms - waited).min(5);
+        std::thread::sleep(std::time::Duration::from_millis(step));
+        waited += step;
+    }
+    !stop_flag.load(Ordering::Relaxed)
+}
+
 /// Full-strength Practical GM hybrid choice rule (`<= 12 cp`, never on forced mate/tactical win)
-/// + Elo / TimePressure softmax sampling when `UCI_LimitStrength` or `TimePressure >= 40`.
+/// + Elo / TimePressure softmax sampling with root-only `Eval-Jitter` & `DiscoveryDepth` blind spots.
 pub fn select_move(
     reports: &[CandidateReport],
     objective_best_mv: Move,
     config: &HumanConfig,
     board_hash: u64,
     live_update: bool,
+) -> Move {
+    select_move_seeded(
+        reports,
+        objective_best_mv,
+        config,
+        board_hash,
+        live_update,
+        None,
+    )
+}
+
+/// Seedable variant of `select_move` for deterministic offline testing and fuzzing.
+pub fn select_move_seeded(
+    reports: &[CandidateReport],
+    objective_best_mv: Move,
+    config: &HumanConfig,
+    board_hash: u64,
+    live_update: bool,
+    fixed_seed: Option<u64>,
 ) -> Move {
     if reports.is_empty() {
         return objective_best_mv;
@@ -923,20 +1286,70 @@ pub fn select_move(
         eligible.push(obj_best);
     }
 
+    let total_root_nodes: u64 = eligible.iter().map(|r| r.root_nodes).sum::<u64>().max(1);
+    let base_seed = fixed_seed.unwrap_or_else(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0u64, |d| d.subsec_nanos() as u64);
+        board_hash ^ nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    });
+
+    // Root-only Eval-Jitter + DiscoveryDepth adjustments strictly scoped to `UCI_LimitStrength`.
+    let mut adj_scores = Vec::with_capacity(eligible.len());
+    let mut best_adj = i32::MIN;
+    for r in &eligible {
+        let mut sc = r.practical_cp;
+        if config.limit_strength {
+            let amp = eval_jitter_amplitude_cp(config.elo, r.tension_cp);
+            let mv_seed = base_seed ^ (r.mv.0 as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+            sc = apply_root_eval_jitter(sc, amp, mv_seed);
+            let share_pct = (r.root_nodes.saturating_mul(100)) / total_root_nodes;
+            let dd_pen = discovery_depth_penalty_cp(
+                config.elo,
+                r.depth_jump_cp,
+                share_pct,
+                r.mv.is_capture(),
+            );
+            sc -= dd_pen;
+        }
+        if sc > best_adj {
+            best_adj = sc;
+        }
+        adj_scores.push(sc);
+    }
+
     if eligible.len() <= 1 || temp < 5.0 {
+        if config.limit_strength {
+            // Preserve `reports[0]` tiebreak order (first maximum wins, unlike `Iterator::max_by_key`).
+            let mut best_idx = 0usize;
+            for (idx, &s) in adj_scores.iter().enumerate().skip(1) {
+                if s > adj_scores[best_idx] {
+                    best_idx = idx;
+                }
+            }
+            return eligible[best_idx].mv;
+        }
         return eligible[0].mv;
     }
 
     let mut weights = Vec::with_capacity(eligible.len());
     let mut total = 0.0f64;
-    for r in &eligible {
-        let diff = (r.practical_cp - top_prac) as f64;
+    for &sc in &adj_scores {
+        let diff = (sc - best_adj) as f64;
         let w = (diff / temp).exp();
         weights.push(w);
         total += w;
     }
 
-    let rnd = pseudo_random_unit(board_hash);
+    let rnd = if let Some(s) = fixed_seed {
+        let mut x = s ^ 0x517C_C1B7_2722_0A95;
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        (x as f64) / (u64::MAX as f64)
+    } else {
+        pseudo_random_unit(board_hash)
+    };
     let mut acc = 0.0;
     for (i, w) in weights.iter().enumerate() {
         acc += w / total;
@@ -949,20 +1362,20 @@ pub fn select_move(
 
 fn elo_temperature(elo: u16) -> f64 {
     let clamped = elo.clamp(800, 3000) as f64;
-    if clamped >= 2400.0 {
+    if clamped >= 2550.0 {
         return 4.0;
     }
-    let t = (2400.0 - clamped) / 1000.0;
-    4.0 + 42.0 * t.powf(3.2)
+    let t = (2550.0 - clamped) / 1000.0;
+    4.0 + 38.0 * t.powf(2.6)
 }
 
 fn elo_max_drop_cp(elo: u16) -> i32 {
     let clamped = elo.clamp(800, 3000) as f64;
-    if clamped >= 2400.0 {
+    if clamped >= 2550.0 {
         return 15;
     }
-    let t = (2400.0 - clamped) / 1000.0;
-    (15.0 + 185.0 * t.powf(2.6)).round() as i32
+    let t = (2550.0 - clamped) / 1000.0;
+    (15.0 + 165.0 * t.powf(2.3)).round() as i32
 }
 
 fn pseudo_random_unit(salt: u64) -> f64 {
@@ -985,12 +1398,32 @@ fn sharpness_label(score: i32) -> &'static str {
     }
 }
 
+/// Color- and emoji-free enum tier for `SHAMATA_JSON` `schema_version = 2`.
+pub fn sharpness_tier(score: i32) -> &'static str {
+    match score {
+        0..=24 => "calm",
+        25..=49 => "balanced",
+        50..=74 => "sharp",
+        _ => "critical",
+    }
+}
+
 fn risk_label(score: i32) -> &'static str {
     match score {
         0..=24 => "Solid",
         25..=49 => "Manageable",
         50..=74 => "Risky",
         _ => "Tightrope / Only-Move",
+    }
+}
+
+/// Color- and emoji-free enum tier for `SHAMATA_JSON` `schema_version = 2`.
+pub fn risk_tier(score: i32) -> &'static str {
+    match score {
+        0..=24 => "solid",
+        25..=49 => "manageable",
+        50..=74 => "risky",
+        _ => "tightrope",
     }
 }
 
@@ -1077,6 +1510,8 @@ pub fn format_shamata_json(
         human_wdl,
         live_update,
         &net.name,
+        None,
+        &[],
     )
 }
 
@@ -1091,6 +1526,8 @@ fn format_shamata_json_with_net(
     human_wdl: (u16, u16, u16),
     live_update: bool,
     eval_net: &str,
+    threat_move: Option<Move>,
+    piece_eval: &[crate::nnue::PieceAttribution],
 ) -> String {
     let cands: Vec<String> = reports
         .iter()
@@ -1109,12 +1546,13 @@ fn format_shamata_json_with_net(
                 })
                 .unwrap_or_default();
             format!(
-                "{{\"move\":\"{}\",\"depth\":{},\"obj_cp\":{},\"practical_cp\":{},\"risk\":{},\"fragility\":{},\"volatility_cp\":{},\"depth_jump\":{},\"own_gap\":{},\"opp_gap\":{},\"tension_cp\":{},\"root_nodes\":{},\"trades_queen\":{},\"computer_move\":{},\"pv\":[{}],\"reason\":\"{}\"}}",
+                "{{\"move\":\"{}\",\"depth\":{},\"obj_cp\":{},\"practical_cp\":{},\"risk\":{},\"risk_tier\":\"{}\",\"fragility\":{},\"volatility_cp\":{},\"depth_jump\":{},\"own_gap\":{},\"opp_gap\":{},\"tension_cp\":{},\"root_nodes\":{},\"trades_queen\":{},\"computer_move\":{},\"theme\":\"{}\",\"pv\":[{}],\"reason\":\"{}\"}}",
                 r.mv.to_uci(),
                 r.depth,
                 r.objective_cp,
                 r.practical_cp,
                 r.risk_score,
+                risk_tier(r.risk_score),
                 r.fragility_score,
                 r.volatility_cp,
                 r.depth_jump_cp,
@@ -1124,6 +1562,7 @@ fn format_shamata_json_with_net(
                 r.root_nodes,
                 r.trades_queen,
                 r.is_computer_move,
+                r.theme,
                 pv_moves.join(","),
                 escape_json_str(&r.reason)
             )
@@ -1131,8 +1570,37 @@ fn format_shamata_json_with_net(
         .collect();
     let nps = (raw.nodes.saturating_mul(1000)) / raw.time_ms.max(1);
     let headline = build_studio_headline(config, raw, reports, chosen, sharpness);
+    let threat_json = match threat_move {
+        Some(m) => format!("\"{}\"", m.to_uci()),
+        None => "null".to_string(),
+    };
+    let piece_eval_json: Vec<String> = piece_eval
+        .iter()
+        .take(8)
+        .map(|p| {
+            let color = match p.color {
+                crate::types::Color::White => "w",
+                crate::types::Color::Black => "b",
+            };
+            let piece = match p.piece {
+                Piece::Pawn => "p",
+                Piece::Knight => "n",
+                Piece::Bishop => "b",
+                Piece::Rook => "r",
+                Piece::Queen => "q",
+                Piece::King => "k",
+            };
+            format!(
+                "{{\"sq\":\"{}\",\"color\":\"{}\",\"piece\":\"{}\",\"delta_cp\":{}}}",
+                crate::bitboard::square_to_uci(p.sq),
+                color,
+                piece,
+                p.delta_cp
+            )
+        })
+        .collect();
     format!(
-        "{{\"live\":{},\"depth\":{},\"seldepth\":{},\"nodes\":{},\"nps\":{},\"time_ms\":{},\"sharpness\":{},\"sharpness_label\":\"{}\",\"obj_wdl\":[{},{},{}],\"human_wdl\":[{},{},{}],\"engine_move\":\"{}\",\"human_move\":\"{}\",\"human_mode\":{},\"style\":\"{}\",\"time_pressure\":{},\"limit_strength\":{},\"elo\":{},\"sparring_focus\":\"{}\",\"eval_net\":\"{}\",\"tb_hit\":{},\"move_budget_ms\":{},\"ponder_hit\":{},\"headline\":\"{}\",\"candidates\":[{}]}}",
+        "{{\"schema_version\":2,\"live\":{},\"depth\":{},\"seldepth\":{},\"nodes\":{},\"nps\":{},\"time_ms\":{},\"sharpness\":{},\"sharpness_label\":\"{}\",\"sharpness_tier\":\"{}\",\"obj_wdl\":[{},{},{}],\"human_wdl\":[{},{},{}],\"engine_move\":\"{}\",\"human_move\":\"{}\",\"human_mode\":{},\"style\":\"{}\",\"time_pressure\":{},\"limit_strength\":{},\"elo\":{},\"sparring_focus\":\"{}\",\"eval_net\":\"{}\",\"tb_hit\":{},\"move_budget_ms\":{},\"ponder_hit\":{},\"threat_move\":{},\"piece_eval\":[{}],\"headline\":\"{}\",\"candidates\":[{}]}}",
         live_update,
         raw.depth,
         raw.seldepth,
@@ -1141,6 +1609,7 @@ fn format_shamata_json_with_net(
         raw.time_ms,
         sharpness,
         sharpness_label(sharpness),
+        sharpness_tier(sharpness),
         obj_wdl.0,
         obj_wdl.1,
         obj_wdl.2,
@@ -1159,6 +1628,8 @@ fn format_shamata_json_with_net(
         raw.tb_hit,
         raw.move_budget_ms,
         raw.ponder_hit,
+        threat_json,
+        piece_eval_json.join(","),
         escape_json_str(&headline),
         cands.join(",")
     )
@@ -1175,6 +1646,8 @@ fn emit_commentator_report(
     human_wdl: (u16, u16, u16),
     live_update: bool,
     eval_net: &str,
+    threat_move: Option<Move>,
+    piece_eval: &[crate::nnue::PieceAttribution],
 ) {
     let tag = if live_update {
         "ShamataLive"
@@ -1278,6 +1751,8 @@ fn emit_commentator_report(
             human_wdl,
             live_update,
             eval_net,
+            threat_move,
+            piece_eval,
         );
         println!("info string SHAMATA_JSON {json}");
     }
@@ -1685,6 +2160,7 @@ mod tests {
             root_nodes: 50_000,
             trades_queen: false,
             is_computer_move: true,
+            theme: "tightrope",
             reason: "Fragile tightrope".to_string(),
         };
         let mut solid_alt = CandidateReport {
@@ -1703,6 +2179,7 @@ mod tests {
             root_nodes: 35_000,
             trades_queen: false,
             is_computer_move: false,
+            theme: "prophylaxis",
             reason: "Forces opponent onto only-move".to_string(),
         };
         let gm_cfg = HumanConfig {
@@ -1743,7 +2220,7 @@ mod tests {
         let res = searcher.search(&mut board, None);
         let dec = decide_human_move(&mut board, &res, &tt, &cfg, false);
 
-        let json = format_shamata_json(
+        let json = format_shamata_json_with_net(
             &cfg,
             &res,
             &dec.candidates,
@@ -1752,6 +2229,9 @@ mod tests {
             dec.obj_wdl,
             dec.human_wdl,
             false,
+            &active_network().name,
+            dec.threat_move,
+            &dec.piece_eval,
         );
 
         // Verify balanced JSON braces/brackets/quotes
@@ -1832,6 +2312,12 @@ mod tests {
             "\"sparring_focus\":\"Normal\"",
             "\"eval_net\":\"",
             // Additive SHAMATA_JSON 2.0 keys:
+            "\"schema_version\":2",
+            "\"sharpness_tier\":\"",
+            "\"risk_tier\":\"",
+            "\"theme\":\"",
+            "\"threat_move\":",
+            "\"piece_eval\":[",
             "\"tb_hit\":",
             "\"move_budget_ms\":",
             "\"ponder_hit\":",
@@ -1878,7 +2364,7 @@ mod tests {
         };
         let low_lim = low_cfg.adjust_limits(SearchLimits::default());
         assert!(low_lim.multi_pv >= 6);
-        assert!(low_lim.max_depth >= 4);
+        assert!(low_lim.max_depth >= 6);
 
         // Full Elo 800..3000 + HumanMode depth & MultiPV contract
         for elo in [800, 1200, 1700, 2000, 2300, 2550, 2800, 3000] {
@@ -1963,6 +2449,7 @@ mod tests {
             root_nodes: 5_000,
             trades_queen: false,
             is_computer_move: true,
+            theme: "tightrope",
             reason: "Fragile".to_string(),
         };
         let shallow_alt = CandidateReport {
@@ -1981,6 +2468,7 @@ mod tests {
             root_nodes: 4_000,
             trades_queen: false,
             is_computer_move: false,
+            theme: "positional",
             reason: "Solid".to_string(),
         };
         assert_eq!(
@@ -2053,5 +2541,355 @@ mod tests {
         assert_eq!(neg_dec.chosen_move, mate_mv);
         assert_eq!(neg_dec.obj_wdl, (0, 0, 1000));
         assert_eq!(neg_dec.human_wdl, (0, 0, 1000));
+    }
+
+    #[test]
+    fn eval_jitter_and_discovery_depth_respect_gm_and_capture_guards() {
+        // GM strength (>= 2450): strictly zero Eval-Jitter and zero DiscoveryDepth penalty
+        assert_eq!(eval_jitter_amplitude_cp(2450, 0), 0);
+        assert_eq!(eval_jitter_amplitude_cp(2750, 200), 0);
+        assert_eq!(discovery_depth_penalty_cp(2350, 120, 5, false), 0);
+        assert_eq!(discovery_depth_penalty_cp(1200, 120, 5, true), 0); // captures always protected
+
+        // Club Elo: quiet inaccuracy stays subtle, sharp tension widens spread
+        let quiet_1400 = eval_jitter_amplitude_cp(1400, 10);
+        let sharp_1400 = eval_jitter_amplitude_cp(1400, 200);
+        assert!((15..=45).contains(&quiet_1400));
+        assert!(sharp_1400 > quiet_1400 && sharp_1400 <= 95);
+
+        // Forced mate scores never jitter
+        assert_eq!(
+            apply_root_eval_jitter(MATE_THRESHOLD + 10, 50, 7),
+            MATE_THRESHOLD + 10
+        );
+        assert_eq!(
+            apply_root_eval_jitter(-MATE_THRESHOLD - 10, 50, 7),
+            -MATE_THRESHOLD - 10
+        );
+
+        // DiscoveryDepth penalizes sudden deep quiet jumps at club Elo
+        let pen_club = discovery_depth_penalty_cp(1300, 90, 8, false);
+        let pen_master = discovery_depth_penalty_cp(2100, 90, 8, false);
+        assert!(pen_club > pen_master && pen_master > 0);
+
+        // Seeded select_move is 100% deterministic
+        let mv1 = Move::new(12, 28, Move::FLAG_DOUBLE_PAWN);
+        let mv2 = Move::new(11, 27, Move::FLAG_DOUBLE_PAWN);
+        let cands = vec![
+            CandidateReport {
+                mv: mv1,
+                depth: 8,
+                objective_cp: 40,
+                practical_cp: 40,
+                risk_score: 10,
+                fragility_score: 5,
+                volatility_cp: 2,
+                depth_jump_cp: 80,
+                own_only_move_gap: 10,
+                opp_only_move_gap: 10,
+                tension_cp: 30,
+                style_cp: 0,
+                root_nodes: 200,
+                trades_queen: false,
+                is_computer_move: false,
+                theme: "central_control",
+                reason: "Solid positional move".to_string(),
+            },
+            CandidateReport {
+                mv: mv2,
+                depth: 8,
+                objective_cp: 25,
+                practical_cp: 25,
+                risk_score: 10,
+                fragility_score: 5,
+                volatility_cp: 2,
+                depth_jump_cp: 0,
+                own_only_move_gap: 10,
+                opp_only_move_gap: 10,
+                tension_cp: 20,
+                style_cp: 0,
+                root_nodes: 4_000,
+                trades_queen: false,
+                is_computer_move: false,
+                theme: "central_control",
+                reason: "Solid positional move".to_string(),
+            },
+        ];
+        let club_cfg = HumanConfig {
+            human_mode: true,
+            limit_strength: true,
+            elo: 1300,
+            ..Default::default()
+        };
+        let a = select_move_seeded(&cands, mv1, &club_cfg, 99, false, Some(12345));
+        let b = select_move_seeded(&cands, mv1, &club_cfg, 99, false, Some(12345));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn eval_jitter_and_discovery_depth_zero_leakage_and_seeded_fuzz() {
+        let obj_cfg = HumanConfig {
+            human_pacing: true, // MUST NOT activate HumanMode / Eval-Jitter!
+            ..Default::default()
+        };
+        assert!(!obj_cfg.is_active());
+
+        let gm_cfg = HumanConfig {
+            human_mode: true,
+            limit_strength: true,
+            elo: 2500,
+            ..Default::default()
+        };
+        let mv1 = Move::new(12, 28, Move::FLAG_DOUBLE_PAWN);
+        let mv2 = Move::new(11, 27, Move::FLAG_DOUBLE_PAWN);
+        let cands = vec![
+            CandidateReport {
+                mv: mv1,
+                depth: 10,
+                objective_cp: 40,
+                practical_cp: 40,
+                risk_score: 10,
+                fragility_score: 5,
+                volatility_cp: 2,
+                depth_jump_cp: 95,
+                own_only_move_gap: 10,
+                opp_only_move_gap: 10,
+                tension_cp: 20,
+                style_cp: 0,
+                root_nodes: 200,
+                trades_queen: false,
+                is_computer_move: false,
+                theme: "central_control",
+                reason: "Solid".to_string(),
+            },
+            CandidateReport {
+                mv: mv2,
+                depth: 10,
+                objective_cp: 28,
+                practical_cp: 28,
+                risk_score: 10,
+                fragility_score: 5,
+                volatility_cp: 2,
+                depth_jump_cp: 0,
+                own_only_move_gap: 10,
+                opp_only_move_gap: 10,
+                tension_cp: 20,
+                style_cp: 0,
+                root_nodes: 5_000,
+                trades_queen: false,
+                is_computer_move: false,
+                theme: "central_control",
+                reason: "Solid".to_string(),
+            },
+        ];
+
+        // 0 leakage to Objective & GM across 200 seeds; mates never jitter
+        for seed in 0..200u64 {
+            assert_eq!(
+                select_move_seeded(&cands, mv1, &obj_cfg, seed, false, Some(seed)),
+                mv1
+            );
+            assert_eq!(
+                select_move_seeded(&cands, mv1, &gm_cfg, seed, false, Some(seed)),
+                mv1
+            );
+            assert_eq!(
+                apply_root_eval_jitter(MATE_THRESHOLD + 5, 95, seed),
+                MATE_THRESHOLD + 5
+            );
+            assert_eq!(
+                apply_root_eval_jitter(-MATE_THRESHOLD - 5, 95, seed),
+                -MATE_THRESHOLD - 5
+            );
+        }
+
+        // Expected jitter amplitude decreases monotonically as Elo rises
+        let mut prev_amp = i32::MAX;
+        for elo in (800..=2450).step_by(150) {
+            let amp = eval_jitter_amplitude_cp(elo, 30);
+            assert!(amp <= prev_amp, "jitter must not increase at elo {elo}");
+            prev_amp = amp;
+        }
+        assert_eq!(prev_amp, 0);
+    }
+
+    #[test]
+    fn human_pacing_respects_caps_clocks_objective_and_instant_stop() {
+        let mv1 = Move::new(12, 28, Move::FLAG_DOUBLE_PAWN);
+        let mv2 = Move::new(11, 27, Move::FLAG_DOUBLE_PAWN);
+        let res = SearchResult {
+            best_move: mv1,
+            score: 45,
+            depth: 10,
+            seldepth: 14,
+            nodes: 50_000,
+            time_ms: 80,
+            pv_lines: vec![
+                crate::search::PvLine {
+                    mv: mv1,
+                    score: 45,
+                    depth: 10,
+                    pv: vec![mv1],
+                },
+                crate::search::PvLine {
+                    mv: mv2,
+                    score: 35,
+                    depth: 10,
+                    pv: vec![mv2],
+                },
+            ],
+            shallow_scores: vec![],
+            root_nodes: vec![],
+            depth_scores: vec![],
+            tb_hit: false,
+            move_budget_ms: 1_000,
+            ponder_hit: false,
+        };
+        let dec = HumanDecision {
+            chosen_move: mv1,
+            sharpness_score: 75,
+            obj_wdl: (400, 400, 200),
+            human_wdl: (420, 340, 240),
+            threat_move: None,
+            piece_eval: Vec::new(),
+            candidates: vec![CandidateReport {
+                mv: mv1,
+                depth: 10,
+                objective_cp: 45,
+                practical_cp: 45,
+                risk_score: 40,
+                fragility_score: 20,
+                volatility_cp: 5,
+                depth_jump_cp: 5,
+                own_only_move_gap: 20,
+                opp_only_move_gap: 50,
+                tension_cp: 150,
+                style_cp: 0,
+                root_nodes: 30_000,
+                trades_queen: false,
+                is_computer_move: false,
+                theme: "tactical_complication",
+                reason: "Sharp".to_string(),
+            }],
+        };
+
+        // Objective / pacing=false / low clock / 1 legal / TB hit / mate => strictly 0
+        let obj_pacing = HumanConfig {
+            human_pacing: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_human_pacing_delay_ms(&obj_pacing, &res, &dec, Some(120_000), 20, 50),
+            0
+        );
+        let hum_off = HumanConfig {
+            human_mode: true,
+            human_pacing: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_human_pacing_delay_ms(&hum_off, &res, &dec, Some(120_000), 20, 50),
+            0
+        );
+        let hum_on = HumanConfig {
+            human_mode: true,
+            human_pacing: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_human_pacing_delay_ms(&hum_on, &res, &dec, Some(24_999), 20, 50),
+            0
+        );
+        assert_eq!(
+            compute_human_pacing_delay_ms(&hum_on, &res, &dec, None, 20, 50),
+            0
+        );
+        assert_eq!(
+            compute_human_pacing_delay_ms(&hum_on, &res, &dec, Some(120_000), 1, 50),
+            0
+        );
+        let mut tb_res = res.clone();
+        tb_res.tb_hit = true;
+        assert_eq!(
+            compute_human_pacing_delay_ms(&hum_on, &tb_res, &dec, Some(120_000), 20, 50),
+            0
+        );
+        let mut mate_res = res.clone();
+        mate_res.score = MATE_THRESHOLD + 20;
+        assert_eq!(
+            compute_human_pacing_delay_ms(&hum_on, &mate_res, &dec, Some(120_000), 20, 50),
+            0
+        );
+
+        // Active sharp middlegame with plenty of clock: positive delay capped at <= 2000 ms
+        let d = compute_human_pacing_delay_ms(&hum_on, &res, &dec, Some(180_000), 28, 50);
+        assert!((100..=2_000).contains(&d), "unexpected delay: {d}");
+
+        // Interruptible sleep aborts immediately when stop_flag flips true
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let start = std::time::Instant::now();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            stop_bg.store(true, Ordering::Relaxed);
+        });
+        let completed = sleep_human_pacing(1_500, &stop);
+        let elapsed = start.elapsed().as_millis();
+        let _ = h.join();
+        assert!(!completed);
+        assert!(
+            elapsed < 250,
+            "sleep_human_pacing took too long: {elapsed} ms"
+        );
+    }
+
+    #[test]
+    fn limit_strength_scramble_clock_reserves_budget_and_skips_heavy_probes() {
+        let club = HumanConfig {
+            human_mode: true,
+            limit_strength: true,
+            elo: 2200,
+            ..Default::default()
+        };
+        // Normal clock: Elo-2200 uses MultiPV=4, depth=10, and reserves 15% probe headroom
+        let norm = club.adjust_limits(SearchLimits {
+            max_depth: 60,
+            soft_time_ms: Some(500),
+            hard_time_ms: Some(1_000),
+            multi_pv: 1,
+            ..Default::default()
+        });
+        assert_eq!(norm.multi_pv, 4);
+        assert_eq!(norm.max_depth, 10);
+        assert!(norm.hard_time_ms.unwrap() <= 850);
+        assert!(norm.soft_time_ms.unwrap() <= 425);
+
+        // Ultra scramble (< 90 ms hard): drops MultiPV to 2 and reserves headroom
+        let scr = club.adjust_limits(SearchLimits {
+            max_depth: 60,
+            soft_time_ms: Some(40),
+            hard_time_ms: Some(80),
+            multi_pv: 1,
+            ..Default::default()
+        });
+        assert_eq!(scr.multi_pv, 2);
+        assert!(scr.hard_time_ms.unwrap() < 80);
+
+        // Objective remains completely untouched
+        let obj = HumanConfig::default();
+        let obj_lim = obj.adjust_limits(SearchLimits {
+            max_depth: 60,
+            soft_time_ms: Some(40),
+            hard_time_ms: Some(80),
+            multi_pv: 1,
+            ..Default::default()
+        });
+        assert_eq!(obj_lim.hard_time_ms, Some(80));
+        assert_eq!(obj_lim.soft_time_ms, Some(40));
+        assert_eq!(obj_lim.multi_pv, 1);
+
+        // Active softmax sampling at Elo-2200
+        assert!(elo_temperature(2200) >= 5.0);
+        assert!(elo_max_drop_cp(2200) >= 25);
     }
 }

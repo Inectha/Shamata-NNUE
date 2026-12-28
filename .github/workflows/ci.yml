@@ -57,15 +57,16 @@ jobs:
         run: |
           cargo build --release --bin shamata
           $exe = "target\release\shamata.exe"
-          $out = "uci`nsetoption name BroadcastJson value true`nisready`nposition startpos`ngo depth 4`nquit" | & $exe
+          $out = "uci`nsetoption name BroadcastJson value true`nisready`nposition startpos`ngo depth 4" | & $exe
+          $capLine = $out | Select-String "^info string Shamata Capabilities schema_version=2 "
           $jsonLine = $out | Where-Object { $_ -like "info string SHAMATA_JSON *" } | Select-Object -Last 1
           $bestMove = $out | Where-Object { $_ -like "bestmove *" } | Select-Object -Last 1
-          if (-not $jsonLine -or -not $bestMove) { throw "SHAMATA_JSON smoke check failed" }
+          if (-not $capLine -or -not $jsonLine -or -not $bestMove) { throw "SHAMATA_JSON/Capabilities smoke check failed" }
           $p = $jsonLine.Substring("info string SHAMATA_JSON ".Length) | ConvertFrom-Json
-          if ($null -eq $p.headline -or $p.candidates.Count -lt 1 -or $null -eq $p.candidates[0].pv) {
-            throw "SHAMATA_JSON v2 fields missing"
+          if ($p.schema_version -ne 2 -or $p.sharpness_tier -notin @("calm","balanced","sharp","critical") -or $null -eq $p.piece_eval -or $null -eq $p.headline -or $p.candidates.Count -lt 1 -or $null -eq $p.candidates[0].pv -or $p.candidates[0].risk_tier -notin @("solid","manageable","risky","tightrope")) {
+            throw "SHAMATA_JSON v2 schema fields missing or invalid"
           }
-          Write-Host "AVX2 + SHAMATA_JSON 2.0 verified ($bestMove)"
+          Write-Host "AVX2 + SHAMATA_JSON v2 verified ($bestMove)"
 
       - name: Build release binary (x86-64 portable)
         env:

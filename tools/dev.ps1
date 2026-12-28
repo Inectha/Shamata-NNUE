@@ -60,14 +60,22 @@ function Invoke-Bench {
         $exe = Join-Path $env:CARGO_TARGET_DIR "release\shamata.exe"
     }
 
-    Write-Host "`n=== [5] Verifying UCI handshake ===" -ForegroundColor Cyan
+    Write-Host "`n=== [5] Verifying UCI handshake & SHAMATA_JSON v2 contract ===" -ForegroundColor Cyan
     $uciOut = "uci`nisready`nquit" | & $exe
     $idLine = $uciOut | Select-String "^id name Shamata NNUE "
+    $capLine = $uciOut | Select-String "^info string Shamata Capabilities schema_version=2 "
     $okLine = $uciOut | Select-String "^uciok$"
-    if (-not $idLine -or -not $okLine) {
-        throw "UCI handshake verification failed: $($uciOut -join '; ')"
+    if (-not $idLine -or -not $capLine -or -not $okLine) {
+        throw "UCI handshake/capability verification failed: $($uciOut -join '; ')"
     }
-    Write-Host "UCI verified: $idLine" -ForegroundColor Green
+    $sjOut = "uci`nsetoption name BroadcastJson value true`nisready`nposition startpos`ngo depth 4" | & $exe
+    $jsonLine = $sjOut | Where-Object { $_ -like "info string SHAMATA_JSON *" } | Select-Object -Last 1
+    if (-not $jsonLine) { throw "SHAMATA_JSON v2 smoke check returned no JSON line" }
+    $p = $jsonLine.Substring("info string SHAMATA_JSON ".Length) | ConvertFrom-Json
+    if ($p.schema_version -ne 2 -or $p.sharpness_tier -notin @("calm", "balanced", "sharp", "critical") -or $null -eq $p.piece_eval -or $p.candidates.Count -lt 1 -or $p.candidates[0].risk_tier -notin @("solid", "manageable", "risky", "tightrope")) {
+        throw "SHAMATA_JSON v2 schema validation failed: $jsonLine"
+    }
+    Write-Host "UCI + SHAMATA_JSON v2 verified: $idLine | $capLine" -ForegroundColor Green
 
     Write-Host "`n=== [6] Running canonical 32-FEN bench (depth=$BenchDepth, threads=$BenchThreads) ===" -ForegroundColor Cyan
     & $exe bench $BenchDepth $BenchThreads
@@ -94,7 +102,7 @@ function Invoke-Fastchess([bool]$UseSprt) {
     $tc = "{0:0.##}+{1:0.##}" -f $BaseSec, $IncSec
 
     # Explicitly disable TelemetryLog on both sides to guarantee lock-free parallel SPRT
-    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-0.3.0", "option.TelemetryLog=<empty>")
+    $eng1Opts = @("cmd=$newExe", "name=Shamata-NNUE-0.4.0", "option.TelemetryLog=<empty>")
     $eng2Opts = @("cmd=$baseExe", "name=Shamata-0.20.0", "option.TelemetryLog=<empty>")
     if ($EvalFile -and $EvalFile.Trim().Length -gt 0) {
         $evalResolved = (Resolve-Path $EvalFile).Path

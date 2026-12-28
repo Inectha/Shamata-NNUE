@@ -26,6 +26,7 @@ pub struct FilterConfig {
     pub min_volatility_cp: i32,
     pub min_tension_cp: i32,
     pub bots_only: bool,
+    pub include_casual: bool,
     pub min_depth: u32,
 }
 
@@ -38,6 +39,7 @@ impl Default for FilterConfig {
             min_volatility_cp: 80,
             min_tension_cp: 120,
             bots_only: true,
+            include_casual: false,
             min_depth: 10,
         }
     }
@@ -144,6 +146,7 @@ pub fn export_from_lines<'a>(
     };
 
     let mut game_is_bot: HashMap<String, bool> = HashMap::new();
+    let mut game_excluded: HashSet<String> = HashSet::new();
     let mut prev_eval: HashMap<String, i32> = HashMap::new();
     let mut seen_positions: HashSet<String> = HashSet::new();
     let mut out_lines: Vec<String> = Vec::new();
@@ -174,6 +177,11 @@ pub fn export_from_lines<'a>(
                 let b = json_str(line, "black").unwrap_or_default();
                 w.starts_with("BOT ") && b.starts_with("BOT ")
             });
+            let is_casual_or_limited = json_bool(line, "rated") == Some(false)
+                || json_bool(line, "limit_strength") == Some(true);
+            if !cfg.include_casual && is_casual_or_limited {
+                game_excluded.insert(game_id.clone());
+            }
             if game_is_bot.insert(game_id, is_bot).is_none() {
                 stats.games_seen += 1;
             }
@@ -186,6 +194,10 @@ pub fn export_from_lines<'a>(
 
         let src = json_str(line, "src").unwrap_or_default();
         if src != "Search" {
+            continue;
+        }
+
+        if game_excluded.contains(&game_id) {
             continue;
         }
 
@@ -313,6 +325,9 @@ fn parse_args() -> Result<FilterConfig, String> {
             }
             "--include-humans" => {
                 cfg.bots_only = false;
+            }
+            "--include-casual" => {
+                cfg.include_casual = true;
             }
             other => return Err(format!("Unknown argument: {other}")),
         }
@@ -460,5 +475,29 @@ mod tests {
         };
         let (_epd_all, stats_all) = export_from_lines(lines, &cfg_all);
         assert_eq!(stats_all.exported, 3);
+    }
+
+    #[test]
+    fn export_lichess_excludes_casual_and_limit_strength_games() {
+        let lines = vec![
+            r#"{"event":"game_start","game_id":"g_rated_full","rated":true,"limit_strength":false,"opponent_is_bot":true,"white":"BOT A","black":"BOT B"}"#,
+            r#"{"event":"game_start","game_id":"g_casual","rated":false,"limit_strength":false,"opponent_is_bot":true,"white":"BOT A","black":"BOT C"}"#,
+            r#"{"event":"game_start","game_id":"g_limited","rated":true,"limit_strength":true,"opponent_is_bot":true,"white":"BOT A","black":"BOT D"}"#,
+            r#"{"event":"move","game_id":"g_rated_full","src":"Search","fen":"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1","fullmove":1,"depth":14,"eval_cp":20,"volatility_cp":100}"#,
+            r#"{"event":"move","game_id":"g_casual","src":"Search","fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2","fullmove":2,"depth":14,"eval_cp":20,"volatility_cp":100}"#,
+            r#"{"event":"move","game_id":"g_limited","src":"Search","fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2","fullmove":2,"depth":14,"eval_cp":20,"volatility_cp":100}"#,
+        ];
+
+        let cfg = FilterConfig::default();
+        let (epd, stats) = export_from_lines(lines.iter().copied(), &cfg);
+        assert_eq!(stats.exported, 1);
+        assert!(epd[0].contains("g_rated_full"));
+
+        let cfg_inc = FilterConfig {
+            include_casual: true,
+            ..Default::default()
+        };
+        let (_epd_inc, stats_inc) = export_from_lines(lines, &cfg_inc);
+        assert_eq!(stats_inc.exported, 3);
     }
 }

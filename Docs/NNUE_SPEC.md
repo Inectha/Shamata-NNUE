@@ -201,3 +201,9 @@ Payload (LE `i16`, vanaf offset `64`):
 4. `output_biases`: `[i16; 8]` (`16 B`)
 
 **Exit-criteria Fase 5B:** `bench 9 1 >= 1.90M NPS` op `x86_64 AVX2` én `fastchess` SPRT **H1 Pass** vs `gen11` (`Chess768`).
+
+### 7.5 Root-Only Counterfactual Piece Attribution (`piece_eval`, vanaf `0.4.0`)
+- Strikt **root-only** (`0%` search-NPS impact; nooit in `search.rs`).
+- Bevriest `output_bucket = output_bucket(board.all_occupied.count_ones())` op de actuele stelling.
+- Voor elk niet-koningstuk op het bord wordt de feature-bijdrage vanuit beide perspectieven uit de root-accumulator afgetrokken (`acc - W[feat_w/feat_b]`), gescoord met de bevroren `output_bucket`, en gerapporteerd als `delta_cp = base_cp - without_piece_cp` (STM-perspectief), gesorteerd op `|delta_cp|` aflopend.
+- Beschikbaar via CLI `shamata eval [FEN]` en als top-8 `piece_eval`-array in niet-live `SHAMATA_JSON` (`schema_version = 2`).

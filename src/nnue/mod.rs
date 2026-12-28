@@ -24,9 +24,55 @@ pub use accumulator::{
 pub use network::{build_bootstrap_bytes, NnueError, NnueNetwork, NnueWeights};
 pub use v2::{
     build_bootstrap_v2_bytes, evaluate_board_full_v2, king_bucket_and_mirror, output_bucket,
-    v2_feature_index, AccumulatorStackV2, NnueWeightsV2, V2_ARCH_ID, V2_EXPECTED_FILE_SIZE,
-    V2_FORMAT_VERSION, V2_HL, V2_INPUT_FEATURES, V2_KING_BUCKETS, V2_OUTPUT_BUCKETS,
+    piece_attribution_v2, v2_feature_index, AccumulatorStackV2, NnueWeightsV2, V2_ARCH_ID,
+    V2_EXPECTED_FILE_SIZE, V2_FORMAT_VERSION, V2_HL, V2_INPUT_FEATURES, V2_KING_BUCKETS,
+    V2_OUTPUT_BUCKETS,
 };
+
+/// Counterfactual root-only NNUE piece attribution entry (`delta_cp = base_cp - without_piece_cp`
+/// from side-to-move's perspective with frozen `output_bucket`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PieceAttribution {
+    pub sq: u8,
+    pub color: Color,
+    pub piece: Piece,
+    pub delta_cp: i32,
+}
+
+/// Computes root-only counterfactual piece attribution for the active network (`0%` search cost).
+pub fn piece_attribution(board: &Board, net: &NnueNetwork) -> Vec<PieceAttribution> {
+    if let Some(w2) = net.as_v2() {
+        piece_attribution_v2(board, w2)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Returns the active SIMD inference tier string for the `uci` capability banner.
+pub fn active_simd_tier() -> &'static str {
+    #[cfg(feature = "scalar-nnue")]
+    {
+        "scalar"
+    }
+    #[cfg(all(
+        not(feature = "scalar-nnue"),
+        any(target_arch = "x86", target_arch = "x86_64")
+    ))]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            "avx2"
+        } else {
+            "scalar"
+        }
+    }
+    #[cfg(all(
+        not(feature = "scalar-nnue"),
+        not(any(target_arch = "x86", target_arch = "x86_64"))
+    ))]
+    {
+        "scalar"
+    }
+}
 
 /// Dual-format full from-scratch evaluation (dispatches V1 or V2 cleanly).
 pub fn evaluate_board_full(board: &Board, net: &NnueNetwork) -> i32 {
@@ -822,5 +868,33 @@ mod tests {
             }
         }
         assert!(saw_diff, "net_a and net_b must differ on at least one FEN");
+    }
+
+    #[test]
+    fn piece_attribution_v2_rates_queen_above_pawn() {
+        crate::attacks::init_attacks();
+        let net = active_network();
+        assert!(net.as_v2().is_some(), "embedded net must be SHNN v2");
+        let board = Board::startpos();
+        let attrs = piece_attribution(&board, &net);
+        assert_eq!(attrs.len(), 30, "startpos has 30 non-king pieces");
+        let wq = attrs
+            .iter()
+            .find(|a| a.color == Color::White && a.piece == Piece::Queen)
+            .expect("white queen present");
+        let bq = attrs
+            .iter()
+            .find(|a| a.color == Color::Black && a.piece == Piece::Queen)
+            .expect("black queen present");
+        assert!(
+            wq.delta_cp > 400,
+            "white queen delta too low: {}",
+            wq.delta_cp
+        );
+        assert!(
+            bq.delta_cp < -400,
+            "black queen delta too high: {}",
+            bq.delta_cp
+        );
     }
 }

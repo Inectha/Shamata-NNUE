@@ -32,8 +32,12 @@ auto_mode_by_opponent = true
 style = "Balanced"           # "Balanced", "Attack", "Defense", or "Practical"
 time_pressure = 0            # 0 = automatic `auto_tp` from Lichess clock (capped <= 35% at full GM strength)
 sparring_focus = "Normal"    # "Normal", "TestDefense", "TestEndgame", or "TestTactics"
-limit_strength = false       # Keep false for full GM strength
+limit_strength = false       # Keep false for full GM strength; Rated games always override to false
 elo = 2750                   # Only active when limit_strength = true (800..3000)
+adapt_elo_to_human = "casual" # "off", "casual" (recommended, Rated always full strength), or "always"
+human_elo_offset = -250      # Target offset vs human rating in Casual sparring (-800..=400)
+unrated_human_elo = 1500     # Fallback sparring Elo for unrated/provisional human opponents
+human_pacing = true          # Interruptible pacing delay (Casual human sparring ONLY; off in Rated/BOT)
 
 # ------------------------------------------------------------------------------
 # Hybrid Opening Book & Endgame Tablebases (Local 3-5 piece + Cloud 6-7 piece)
@@ -48,18 +52,19 @@ cloud_tablebase_max_pieces = 7
 cloud_tablebase_timeout_ms = 800
 
 # ------------------------------------------------------------------------------
-# Matchmaking & Challenge Filters (1 active game at a time for 100% CPU/TT focus)
+# Matchmaking & Challenge Filters (Rated = 1 exclusive slot; Casual = 2..4 parallel slots)
 # ------------------------------------------------------------------------------
 accept_variants = ["standard"]
 min_initial_sec = 180        # Accept from 3+0 Blitz upwards (filters out 1+0 bullet noise)
 min_estimated_sec = 180      # Estimated duration = initial + 40 * increment
 max_initial_sec = 3600       # Up to 60m Classical
-allow_correspondence = false # Prevent multi-day games blocking the 1-game slot
+allow_correspondence = false # Prevent multi-day games blocking game slots
 accept_rated = true
 accept_casual = true
 accept_casual_bots = false   # Keep casual open for human sparring; block unrated BOT mismatches
 accept_humans = true
 accept_bots = true
+max_concurrent_casual_games = 2 # Parallel casual sparring slots (1..=4); Rated stays strictly 1 exclusive game
 max_challenger_rating = 0    # Optional static Elo cap (0 = disabled)
 max_rating_diff = 200        # Dynamic cap: decline BOTs outside +/-200 Elo and humans >+200 above ShamataBot (0 = off)
 

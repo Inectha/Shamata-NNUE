@@ -7,7 +7,7 @@ authors:
 repository-code: "https://github.com/Inectha/Shamata-NNUE"
 url: "https://github.com/Inectha/Shamata-GUI"
 license: GPL-3.0
-version: "0.3.0"
+version: "0.4.0"
 keywords:
   - chess-engine
   - rust

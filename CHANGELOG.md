@@ -3,6 +3,25 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [0.4.0] - 2026-12-28
+
+### Natural Sparring, Explainable GM, `SHAMATA_JSON` v2 & Lichess Adaptive Casual
+- **Natural Error Curve, Root-Only `Eval-Jitter` & `DiscoveryDepth` (`src/human.rs`, `src/uci.rs`):**
+  - Replaced blunt `elo_depth = 4` (`<1500`) with a **`6`-ply club floor** and refined `elo_depth` (`1350..2550+`) with `2550` softmax anchor.
+  - Added root-only deterministic/seeded `eval_jitter_amplitude_cp` / `apply_root_eval_jitter` and `discovery_depth_penalty_cp` (strictly `0` leakage to `Objective`/GM, protects forced mates and captures).
+  - Fixed `UCI_LimitStrength` blitz scramble timeouts (**`71 → 0` timeouts** across `400g @ 2+0.02`) via sub-second `ultra_scramble`/`tight_scramble` `MultiPV` throttling, `15%/28%` post-search probe headroom (`Objective` untouched), and `scramble_skip_probes`.
+  - Verified monotonic `400g` `UCI_Elo` ladder (`2+0.02`, `4C`, `TelemetryLog=<empty>`, `0` crashes, `0` timeouts): `1400 vs 1000` **`+294.61 ± 83.66`** (`84.5%`), `1800 vs 1400` **`+230.16 ± 85.96`** (`79.0%`), `2200 vs 1800` **`+130.94 ± 63.60`** (`68.0%`), `2600 vs 2200` **`+34.86 ± 50.92`** (`55.0%`).
+  - Added `SyzygyPath <empty>` runtime clearing and `stop`-vs-`quit` handling (`decide_human_move_fast_stop` emits final `live: false` `SHAMATA_JSON` with `< 40 us` `piece_eval` on explicit `stop` without heavy probes).
+- **Threat-Awareness, GM Themes & Root NNUE Piece-Attribution (`src/human.rs`, `src/nnue/{mod,v2}.rs`, `src/main.rs`):**
+  - Added isolated `1 MB` TT `probe_null_move_threat` (relative swing `res.score + root_score >= 80 || res.score > MATE_THRESHOLD`, read-only w.r.t. main TT), `classify_move_theme` (12 structural/tactical enums), and counterfactual `piece_attribution_v2` (frozen `output_bucket`, top-8 `piece_eval`, `0%` search-NPS).
+  - Added CLI **`shamata eval [FEN]`** reporting static NNUE eval, `wdl_material()`, `ObjWDL`, and top piece attributions.
+- **Open `SHAMATA_JSON` v2 Contract & Capability Handshake (`Docs/SHAMATA_JSON_SPEC.md`, `src/uci.rs`, `tools/dev.ps1`, `.github/workflows/ci.yml`):**
+  - Added `schema_version: 2`, color-/emoji-free `sharpness_tier` and `risk_tier`, `theme`, `threat_move`, `piece_eval`, and `uci` banner `info string Shamata Capabilities schema_version=2 eval_net=<name> simd=<avx2|scalar>`, validated automatically in `tools/dev.ps1 -Action audit` and `ci.yml`.
+- **Single-Owner `HumanPacing` & Lichess Adaptive Casual Sparring (`src/human.rs`, `src/uci.rs`, `src/bin/shamata_lichess.rs`, `src/bin/export_lichess.rs`, `lichess.toml`):**
+  - Added interruptible `HumanPacing` (`default false`, not in `is_active()`, `0` on `Objective`/`<25s`/TB/mate/`1` legal move, `<= 2000 ms` cap).
+  - Added `adapt_elo_to_human = "casual"`, `human_elo_offset = -250`, `unrated_human_elo = 1500`, **unconditional hard `Rated` guard** (never downgrades Rated games), `ActiveGamesState` multi-slot casual (`1` exclusive Rated slot, `1..=4` parallel casual with isolated TT/pool + race-free `pending_accepts`), Windows `share_mode(0)` `BotInstanceLock`, Casual GM (`>= 2450`) book/TB retention, and `export_lichess` `include_casual = false` filter.
+- **`shamata-bug-hunter` L3 Audit:** Caught and fixed `P0` (`quit`/`stop` skipping final `SHAMATA_JSON` v2 in `dev.ps1`/`ci.yml` & GUI `go infinite`/`stop`), `P1` (`pending_accepts` race on multi-slot casual), and `P2` (relative null-move threat swing, first-max tiebreak, Casual GM book/TB runtime gate, `is_rated` logging).
+
 ## [0.3.0] - 2026-12-27
 
 ### `SHNN` v2 (`gen13_v2.nnue`), Wave 4 `damp_rule50`, Material-Dependent WDL & `SHAMATA_JSON 2.0`

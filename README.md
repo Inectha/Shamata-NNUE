@@ -21,7 +21,7 @@
 
 ---
 
-**Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and custom **NNUE (`SHNN` v1)** evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
+**Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and self-trained **SHNN v2 (`gen13_v2`)** NNUE evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
 
 > **Just want to play, analyze games, or train openings?** Download **[Shamata Chess Studio](https://github.com/Inectha/Shamata-GUI)** — this engine is already bundled and ready to use out of the box.
 

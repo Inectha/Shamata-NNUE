@@ -59,6 +59,10 @@ pub struct BotConfig {
     pub sparring_focus: String,
     pub limit_strength: bool,
     pub elo: u16,
+    pub adapt_elo_to_human: String,
+    pub human_elo_offset: i32,
+    pub unrated_human_elo: u16,
+    pub human_pacing: bool,
 
     // Hybrid Book & Tablebases
     pub own_book: bool,
@@ -80,6 +84,7 @@ pub struct BotConfig {
     pub accept_casual_bots: bool,
     pub accept_humans: bool,
     pub accept_bots: bool,
+    pub max_concurrent_casual_games: usize,
     pub max_challenger_rating: u32,
     pub max_rating_diff: u32,
 
@@ -127,6 +132,10 @@ impl Default for BotConfig {
             sparring_focus: "Normal".to_string(),
             limit_strength: false,
             elo: 2750,
+            adapt_elo_to_human: "casual".to_string(),
+            human_elo_offset: -250,
+            unrated_human_elo: 1500,
+            human_pacing: true,
 
             own_book: true,
             book_file: "books/gm2001.bin".to_string(),
@@ -146,6 +155,7 @@ impl Default for BotConfig {
             accept_casual_bots: true,
             accept_humans: true,
             accept_bots: true,
+            max_concurrent_casual_games: 2,
             max_challenger_rating: 0,
             max_rating_diff: 250,
 
@@ -180,6 +190,14 @@ impl BotConfig {
         self.move_overhead_ms = self.move_overhead_ms.clamp(20, 5000);
         self.time_pressure = self.time_pressure.min(100);
         self.elo = self.elo.clamp(800, 3000);
+        self.human_elo_offset = self.human_elo_offset.clamp(-800, 400);
+        self.unrated_human_elo = self.unrated_human_elo.clamp(800, 3000);
+        self.max_concurrent_casual_games = self.max_concurrent_casual_games.clamp(1, 4);
+        let adapt_norm = self.adapt_elo_to_human.trim().to_ascii_lowercase();
+        self.adapt_elo_to_human = match adapt_norm.as_str() {
+            "off" | "casual" | "always" => adapt_norm,
+            _ => "casual".to_string(),
+        };
         self.cloud_tablebase_max_pieces = self.cloud_tablebase_max_pieces.clamp(3, 7);
         self.cloud_tablebase_timeout_ms = self.cloud_tablebase_timeout_ms.clamp(150, 5000);
         self.auto_challenge_idle_sec = self.auto_challenge_idle_sec.clamp(10, 3600);
@@ -194,19 +212,51 @@ impl BotConfig {
         self.log_dir = self.log_dir.trim().to_string();
     }
 
-    pub fn resolve_for_opponent(&self, opponent_is_bot: bool) -> Self {
+    pub fn resolve_for_opponent(
+        &self,
+        opponent_is_bot: bool,
+        rated: bool,
+        opponent_rating: Option<u32>,
+        opponent_provisional: bool,
+    ) -> Self {
         let mut resolved = self.clone();
-        if self.auto_mode_by_opponent {
-            if opponent_is_bot {
-                resolved.human_mode = false;
-                resolved.style = "Balanced".to_string();
-                resolved.time_pressure = 0;
-                resolved.sparring_focus = "Normal".to_string();
-                resolved.limit_strength = false;
-            } else {
-                resolved.human_mode = true;
-            }
+        if opponent_is_bot {
+            resolved.human_mode = false;
+            resolved.style = "Balanced".to_string();
+            resolved.time_pressure = 0;
+            resolved.sparring_focus = "Normal".to_string();
+            resolved.limit_strength = false;
+            resolved.human_pacing = false;
+            return resolved;
         }
+
+        if self.auto_mode_by_opponent {
+            resolved.human_mode = true;
+        }
+
+        // Unconditional hard Rated guard: Rated games NEVER downgrade strength or burn pacing clock.
+        if rated {
+            resolved.limit_strength = false;
+            resolved.human_pacing = false;
+            return resolved;
+        }
+
+        // Casual human sparring: optionally adapt Elo with negative Glicko-2 offset + provisional fallback.
+        if matches!(self.adapt_elo_to_human.as_str(), "casual" | "always") {
+            resolved.limit_strength = true;
+            resolved.elo = match opponent_rating {
+                Some(r) if !opponent_provisional => {
+                    ((r as i32) + self.human_elo_offset).clamp(800, 3000) as u16
+                }
+                _ => self.unrated_human_elo.clamp(800, 3000),
+            };
+        }
+
+        if resolved.limit_strength && resolved.elo < 2450 {
+            resolved.own_book = false;
+            resolved.cloud_tablebase = false;
+        }
+
         resolved
     }
 
@@ -221,6 +271,7 @@ impl BotConfig {
             show_wdl: true,
             broadcast_json: false,
             emit_commentary: self.verbose_uci,
+            human_pacing: self.human_pacing,
         }
     }
 }
@@ -426,6 +477,8 @@ struct GameEventInfo {
     id: String,
     #[serde(default, rename = "gameId")]
     game_id: String,
+    #[serde(default)]
+    rated: Option<bool>,
 }
 
 impl GameEventInfo {
@@ -475,6 +528,8 @@ pub struct PlayerSummary {
     pub title: Option<String>,
     #[serde(default)]
     pub rating: Option<u32>,
+    #[serde(default)]
+    pub provisional: bool,
 }
 
 impl PlayerSummary {
@@ -637,6 +692,102 @@ pub struct CloudTbMove {
 // Challenge Filtering & GM Etiquette Rules
 // =============================================================================
 
+/// Tracks active Rated (strictly 1 exclusive slot) and Casual sparring games (`1..=4` parallel).
+#[derive(Default, Debug)]
+struct ActiveGamesState {
+    rated_game: Option<String>,
+    casual_games: HashSet<String>,
+}
+
+impl ActiveGamesState {
+    fn is_any_active(&self) -> bool {
+        self.rated_game.is_some() || !self.casual_games.is_empty()
+    }
+
+    fn contains(&self, game_id: &str) -> bool {
+        self.rated_game.as_deref() == Some(game_id) || self.casual_games.contains(game_id)
+    }
+
+    fn can_accept_challenge(
+        &self,
+        cfg: &BotConfig,
+        rated: bool,
+        pending_rated: bool,
+        pending_casual: usize,
+    ) -> bool {
+        if self.rated_game.is_some() || pending_rated {
+            return false;
+        }
+        if rated {
+            self.casual_games.is_empty() && pending_casual == 0
+        } else {
+            self.casual_games.len().saturating_add(pending_casual) < cfg.max_concurrent_casual_games
+        }
+    }
+}
+
+/// Cross-platform single-instance lockfile preventing token collision with GUI `LichessBotPanel`.
+struct BotInstanceLock {
+    _file: fs::File,
+    #[cfg(not(windows))]
+    path: PathBuf,
+}
+
+impl BotInstanceLock {
+    fn acquire(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(path)
+                .map_err(|e| {
+                    format!(
+                        "Another shamata_lichess instance (or GUI LichessBotPanel) already holds '{}': {e}",
+                        path.display()
+                    )
+                })?;
+            let _ = file.set_len(0);
+            let _ = writeln!(file, "{}", std::process::id());
+            Ok(Self { _file: file })
+        }
+        #[cfg(not(windows))]
+        {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|e| {
+                    format!(
+                        "Another shamata_lichess instance already holds '{}': {e}",
+                        path.display()
+                    )
+                })?;
+            let _ = writeln!(file, "{}", std::process::id());
+            Ok(Self {
+                _file: file,
+                path: path.to_path_buf(),
+            })
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for BotInstanceLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 /// Evaluates an incoming Lichess challenge against `cfg`.
 /// Returns `Ok(())` to accept, or `Err(lichess_decline_reason)` to decline politely.
 pub fn evaluate_challenge(
@@ -673,24 +824,31 @@ pub fn evaluate_challenge(
     if !ch.rated && challenger_is_bot && !cfg.accept_casual_bots {
         return Err("rated");
     }
-    if cfg.max_challenger_rating > 0
-        && ch
-            .challenger
-            .rating
-            .is_some_and(|r| r > cfg.max_challenger_rating)
-    {
-        return Err("generic");
-    }
-    if cfg.max_rating_diff > 0 {
-        if let (Some(challenger_r), Some(our_r)) = (
-            ch.challenger.rating,
-            ch.dest_user.as_ref().and_then(|d| d.rating),
-        ) {
-            if challenger_r > our_r.saturating_add(cfg.max_rating_diff) {
-                return Err("generic");
-            }
-            if ch.challenger.is_bot() && our_r > challenger_r.saturating_add(cfg.max_rating_diff) {
-                return Err("generic");
+    let adaptive_casual_human = !ch.rated
+        && !challenger_is_bot
+        && matches!(cfg.adapt_elo_to_human.as_str(), "casual" | "always");
+    if !adaptive_casual_human {
+        if cfg.max_challenger_rating > 0
+            && ch
+                .challenger
+                .rating
+                .is_some_and(|r| r > cfg.max_challenger_rating)
+        {
+            return Err("generic");
+        }
+        if cfg.max_rating_diff > 0 {
+            if let (Some(challenger_r), Some(our_r)) = (
+                ch.challenger.rating,
+                ch.dest_user.as_ref().and_then(|d| d.rating),
+            ) {
+                if challenger_r > our_r.saturating_add(cfg.max_rating_diff) {
+                    return Err("generic");
+                }
+                if ch.challenger.is_bot()
+                    && our_r > challenger_r.saturating_add(cfg.max_rating_diff)
+                {
+                    return Err("generic");
+                }
             }
         }
     }
@@ -1287,13 +1445,13 @@ fn spawn_ponder_session(
     }
 
     // Skip spinning CPU cores if the predicted position is still inside the opening book or local Syzygy!
-    if cfg.own_book && !cfg.limit_strength {
+    if cfg.own_book && (!cfg.limit_strength || cfg.elo >= 2450) {
         let book_path = resolve_resource_path(&cfg.book_file);
         if probe_book_move(&book_path, &mut ponder_board, true).is_some() {
             return None;
         }
     }
-    if !cfg.limit_strength {
+    if !cfg.limit_strength || cfg.elo >= 2450 {
         if let Some(ref tablebase) = tb {
             if ponder_board.castling == 0
                 && ponder_board.all_occupied.count_ones() <= tablebase.max_pieces()
@@ -1686,13 +1844,21 @@ fn log_move_telemetry(
 // =============================================================================
 
 struct ActiveGameSlotGuard {
-    slot: Arc<Mutex<Option<String>>>,
+    game_id: String,
+    rated: bool,
+    slot: Arc<Mutex<ActiveGamesState>>,
 }
 
 impl Drop for ActiveGameSlotGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.slot.lock() {
-            *guard = None;
+            if self.rated {
+                if guard.rated_game.as_deref() == Some(self.game_id.as_str()) {
+                    guard.rated_game = None;
+                }
+            } else {
+                guard.casual_games.remove(&self.game_id);
+            }
         }
     }
 }
@@ -1729,6 +1895,7 @@ fn reconstruct_board(initial_fen: &str, moves_str: &str) -> Result<(Board, usize
 #[allow(clippy::too_many_arguments)]
 fn run_game_session(
     game_id: String,
+    rated_hint: bool,
     bot_id: String,
     base_cfg: BotConfig,
     eval_net_name: String,
@@ -1736,9 +1903,13 @@ fn run_game_session(
     tt: Arc<TranspositionTable>,
     pool: Arc<Mutex<SearchPool>>,
     tb: Option<Arc<SyzygyTablebase>>,
-    active_slot: Arc<Mutex<Option<String>>>,
+    active_slot: Arc<Mutex<ActiveGamesState>>,
 ) {
-    let _slot_guard = ActiveGameSlotGuard { slot: active_slot };
+    let _slot_guard = ActiveGameSlotGuard {
+        game_id: game_id.clone(),
+        rated: rated_hint,
+        slot: active_slot,
+    };
     let mut cfg = base_cfg.clone();
 
     println!("\n================================================================================");
@@ -1750,6 +1921,7 @@ fn run_game_session(
         p.clear();
     }
 
+    let mut is_rated = rated_hint;
     let mut our_color = Color::White;
     let mut initial_fen = "startpos".to_string();
     let mut greeted = false;
@@ -1872,22 +2044,34 @@ fn run_game_session(
                         }
                     }
 
-                    let opponent_is_bot = match our_color {
-                        Color::White => parsed.black.is_bot(),
-                        Color::Black => parsed.white.is_bot(),
+                    let (opponent_is_bot, opp_rating, opp_provisional) = match our_color {
+                        Color::White => (
+                            parsed.black.is_bot(),
+                            parsed.black.rating,
+                            parsed.black.provisional,
+                        ),
+                        Color::Black => (
+                            parsed.white.is_bot(),
+                            parsed.white.rating,
+                            parsed.white.provisional,
+                        ),
                     };
-                    cfg = base_cfg.resolve_for_opponent(opponent_is_bot);
-                    let mode_label = if cfg.human_mode {
+                    is_rated = parsed.rated.unwrap_or(rated_hint);
+                    cfg = base_cfg.resolve_for_opponent(
+                        opponent_is_bot,
+                        is_rated,
+                        opp_rating,
+                        opp_provisional,
+                    );
+                    let mode_label = if cfg.limit_strength {
+                        format!("HumanSparring(Elo {}, {})", cfg.elo, cfg.style)
+                    } else if cfg.human_mode {
                         format!("HumanGM ({})", cfg.style)
                     } else {
                         "Objective".to_string()
                     };
 
-                    let rated_label = if parsed.rated.unwrap_or(false) {
-                        "Rated"
-                    } else {
-                        "Casual"
-                    };
+                    let rated_label = if is_rated { "Rated" } else { "Casual" };
                     let speed_str = parsed.speed.as_deref().unwrap_or("unknown");
                     let (clock_initial_ms, clock_inc_ms, tc_str) =
                         if let Some(ref clk) = parsed.clock {
@@ -1924,12 +2108,14 @@ fn run_game_session(
                                 "ts_unix": unix_ts_secs(),
                                 "version": BOT_VERSION,
                                 "game_id": game_id,
-                                "rated": parsed.rated.unwrap_or(false),
+                                "rated": is_rated,
                                 "white": parsed.white.display_name(),
                                 "black": parsed.black.display_name(),
                                 "our_color": format!("{our_color:?}"),
                                 "opponent_is_bot": opponent_is_bot,
                                 "human_mode": cfg.human_mode,
+                                "limit_strength": cfg.limit_strength,
+                                "elo": cfg.elo,
                                 "style": cfg.style,
                                 "threads": cfg.threads,
                                 "hash_mb": cfg.hash_mb,
@@ -2168,165 +2354,186 @@ fn run_game_session(
             }
 
             // 2. Normal Root Pipeline (Book -> Local Syzygy -> Cloud 7-piece Syzygy -> Search + HumanGM)
-            let (chosen_move, ponder_next, our_eval_cp, telemetry) =
-                if let Some(hit) = chosen_and_telemetry {
-                    hit
-                } else if legal_now.len() == 1 {
-                    // Forced single legal reply: play immediately without burning clock!
-                    let forced_mv = legal_now[0];
-                    let ev = evaluate(&board);
-                    let dummy_res = SearchResult {
-                        best_move: forced_mv,
-                        score: ev,
-                        depth: 1,
-                        seldepth: 1,
-                        nodes: 1,
-                        time_ms: 0,
-                        pv_lines: Vec::new(),
-                        shallow_scores: Vec::new(),
-                        root_nodes: vec![(forced_mv, 1)],
-                        depth_scores: vec![(forced_mv, vec![ev])],
-                        tb_hit: false,
-                        move_budget_ms: 0,
+            let (chosen_move, ponder_next, our_eval_cp, telemetry) = if let Some(hit) =
+                chosen_and_telemetry
+            {
+                hit
+            } else if legal_now.len() == 1 {
+                // Forced single legal reply: play immediately without burning clock!
+                let forced_mv = legal_now[0];
+                let ev = evaluate(&board);
+                let dummy_res = SearchResult {
+                    best_move: forced_mv,
+                    score: ev,
+                    depth: 1,
+                    seldepth: 1,
+                    nodes: 1,
+                    time_ms: 0,
+                    pv_lines: Vec::new(),
+                    shallow_scores: Vec::new(),
+                    root_nodes: vec![(forced_mv, 1)],
+                    depth_scores: vec![(forced_mv, vec![ev])],
+                    tb_hit: false,
+                    move_budget_ms: 0,
+                    ponder_hit: false,
+                };
+                (
+                    forced_mv,
+                    None,
+                    ev,
+                    MoveTelemetry::Search {
                         ponder_hit: false,
-                    };
-                    (
-                        forced_mv,
-                        None,
-                        ev,
-                        MoveTelemetry::Search {
-                            ponder_hit: false,
-                            ponder_ms: 0,
-                            think_ms: 0,
-                            effective_tp: 0,
-                            result: dummy_res,
-                            decision: None,
-                        },
-                    )
-                } else {
-                    let mut picked: Option<(Move, Option<Move>, i32, MoveTelemetry)> = None;
+                        ponder_ms: 0,
+                        think_ms: 0,
+                        effective_tp: 0,
+                        result: dummy_res,
+                        decision: None,
+                    },
+                )
+            } else {
+                let mut picked: Option<(Move, Option<Move>, i32, MoveTelemetry)> = None;
 
-                    // 2a. Local Polyglot Opening Book
-                    if cfg.own_book && !cfg.limit_strength {
-                        let book_path = resolve_resource_path(&cfg.book_file);
-                        if let Some(book_mv) =
-                            probe_book_move(&book_path, &mut board, cfg.book_best_only)
-                        {
-                            picked = Some((
-                                book_mv,
-                                None,
-                                last_our_eval_cp.unwrap_or(15),
-                                MoveTelemetry::Book {
-                                    book_file: cfg.book_file.clone(),
-                                },
-                            ));
-                        }
+                // 2a. Local Polyglot Opening Book
+                if cfg.own_book && (!cfg.limit_strength || cfg.elo >= 2450) {
+                    let book_path = resolve_resource_path(&cfg.book_file);
+                    if let Some(book_mv) =
+                        probe_book_move(&book_path, &mut board, cfg.book_best_only)
+                    {
+                        picked = Some((
+                            book_mv,
+                            None,
+                            last_our_eval_cp.unwrap_or(15),
+                            MoveTelemetry::Book {
+                                book_file: cfg.book_file.clone(),
+                            },
+                        ));
                     }
+                }
 
-                    // 2b. Local Syzygy DTZ (3-5 pieces)
-                    if picked.is_none() && !cfg.limit_strength {
-                        if let Some(ref tablebase) = tb {
-                            if let Some((tb_mv, tb_score)) = tablebase.probe_root_move(&mut board) {
-                                if tb_score <= 0 || !would_repeat_history(&mut board, tb_mv) {
-                                    let pieces = board.all_occupied.count_ones();
-                                    picked = Some((
-                                        tb_mv,
-                                        None,
-                                        tb_score,
-                                        MoveTelemetry::LocalSyzygy {
-                                            score_cp: tb_score,
-                                            pieces,
-                                        },
-                                    ));
-                                }
-                            }
-                        }
-                    }
-
-                    // 2c. Lichess Cloud 7-Piece Syzygy Fallback (`tablebase.lichess.ovh/standard`)
-                    if picked.is_none() && cfg.cloud_tablebase && !cfg.limit_strength {
-                        let pieces = board.all_occupied.count_ones();
-                        let local_max = tb.as_ref().map_or(0, |t| t.max_pieces());
-                        if board.castling == 0
-                            && pieces <= cfg.cloud_tablebase_max_pieces
-                            && pieces > local_max
-                            && our_time_ms > cfg.move_overhead_ms.saturating_add(5_000)
-                        {
-                            if let Some((cloud_mv, cloud_score, summary)) =
-                                probe_cloud_tablebase(&client, &cfg, &mut board, our_time_ms)
-                            {
+                // 2b. Local Syzygy DTZ (3-5 pieces)
+                if picked.is_none() && (!cfg.limit_strength || cfg.elo >= 2450) {
+                    if let Some(ref tablebase) = tb {
+                        if let Some((tb_mv, tb_score)) = tablebase.probe_root_move(&mut board) {
+                            if tb_score <= 0 || !would_repeat_history(&mut board, tb_mv) {
+                                let pieces = board.all_occupied.count_ones();
                                 picked = Some((
-                                    cloud_mv,
+                                    tb_mv,
                                     None,
-                                    cloud_score,
-                                    MoveTelemetry::CloudSyzygy {
-                                        score_cp: cloud_score,
+                                    tb_score,
+                                    MoveTelemetry::LocalSyzygy {
+                                        score_cp: tb_score,
                                         pieces,
-                                        summary,
                                     },
                                 ));
                             }
                         }
                     }
+                }
 
-                    // 2d. Full Shamata Search + HumanGM Layer
-                    if let Some(found) = picked {
-                        found
-                    } else {
-                        let think_start = Instant::now();
-                        let budget = compute_move_budget(
-                            our_time_ms,
-                            Some(opp_time_ms),
-                            our_inc_ms,
-                            cfg.move_overhead_ms,
-                            None,
-                            board.fullmove,
-                        );
-                        let (human_cfg, limits) = prepare_search_config(&cfg, budget, None, None);
-                        let effective_tp = human_cfg.time_pressure;
-                        let stop_flag = Arc::new(AtomicBool::new(false));
-
-                        let result = {
-                            let mut p = pool.lock().unwrap();
-                            p.search(
-                                &board,
-                                tt.clone(),
-                                cfg.threads,
-                                limits,
-                                stop_flag,
+                // 2c. Lichess Cloud 7-Piece Syzygy Fallback (`tablebase.lichess.ovh/standard`)
+                if picked.is_none()
+                    && cfg.cloud_tablebase
+                    && (!cfg.limit_strength || cfg.elo >= 2450)
+                {
+                    let pieces = board.all_occupied.count_ones();
+                    let local_max = tb.as_ref().map_or(0, |t| t.max_pieces());
+                    if board.castling == 0
+                        && pieces <= cfg.cloud_tablebase_max_pieces
+                        && pieces > local_max
+                        && our_time_ms > cfg.move_overhead_ms.saturating_add(5_000)
+                    {
+                        if let Some((cloud_mv, cloud_score, summary)) =
+                            probe_cloud_tablebase(&client, &cfg, &mut board, our_time_ms)
+                        {
+                            picked = Some((
+                                cloud_mv,
                                 None,
-                                tb.clone(),
-                            )
-                        };
-                        let (chosen, decision) =
-                            resolve_post_search_move(&board, &result, &tt, &human_cfg);
-                        let think_ms = think_start.elapsed().as_millis() as u64;
-                        let ponder_reply = extract_ponder_reply(&result, chosen);
-                        let eval_cp = decision
-                            .as_ref()
-                            .and_then(|d| {
-                                d.candidates
-                                    .iter()
-                                    .find(|c| c.mv == chosen)
-                                    .map(|c| c.objective_cp)
-                            })
-                            .unwrap_or(result.score);
-
-                        (
-                            chosen,
-                            ponder_reply,
-                            eval_cp,
-                            MoveTelemetry::Search {
-                                ponder_hit: false,
-                                ponder_ms: 0,
-                                think_ms,
-                                effective_tp,
-                                result,
-                                decision,
-                            },
-                        )
+                                cloud_score,
+                                MoveTelemetry::CloudSyzygy {
+                                    score_cp: cloud_score,
+                                    pieces,
+                                    summary,
+                                },
+                            ));
+                        }
                     }
-                };
+                }
+
+                // 2d. Full Shamata Search + HumanGM Layer
+                if let Some(found) = picked {
+                    found
+                } else {
+                    let think_start = Instant::now();
+                    let budget = compute_move_budget(
+                        our_time_ms,
+                        Some(opp_time_ms),
+                        our_inc_ms,
+                        cfg.move_overhead_ms,
+                        None,
+                        board.fullmove,
+                    );
+                    let (human_cfg, limits) = prepare_search_config(&cfg, budget, None, None);
+                    let effective_tp = human_cfg.time_pressure;
+                    let stop_flag = Arc::new(AtomicBool::new(false));
+
+                    let result = {
+                        let mut p = pool.lock().unwrap();
+                        p.search(
+                            &board,
+                            tt.clone(),
+                            cfg.threads,
+                            limits,
+                            stop_flag,
+                            None,
+                            tb.clone(),
+                        )
+                    };
+                    let (chosen, decision) =
+                        resolve_post_search_move(&board, &result, &tt, &human_cfg);
+                    if cfg.human_pacing && !is_rated {
+                        if let Some(ref dec) = decision {
+                            let elapsed_ms = think_start.elapsed().as_millis() as u64;
+                            let delay_ms = shamata::human::compute_human_pacing_delay_ms(
+                                &human_cfg,
+                                &result,
+                                dec,
+                                Some(our_time_ms),
+                                legal_now.len(),
+                                elapsed_ms,
+                            );
+                            if delay_ms > 0 {
+                                let dummy_stop = AtomicBool::new(false);
+                                let _ = shamata::human::sleep_human_pacing(delay_ms, &dummy_stop);
+                            }
+                        }
+                    }
+                    let think_ms = think_start.elapsed().as_millis() as u64;
+                    let ponder_reply = extract_ponder_reply(&result, chosen);
+                    let eval_cp = decision
+                        .as_ref()
+                        .and_then(|d| {
+                            d.candidates
+                                .iter()
+                                .find(|c| c.mv == chosen)
+                                .map(|c| c.objective_cp)
+                        })
+                        .unwrap_or(result.score);
+
+                    (
+                        chosen,
+                        ponder_reply,
+                        eval_cp,
+                        MoveTelemetry::Search {
+                            ponder_hit: false,
+                            ponder_ms: 0,
+                            think_ms,
+                            effective_tp,
+                            result,
+                            decision,
+                        },
+                    )
+                }
+            };
 
             let prev_eval_cp = last_our_eval_cp;
             last_our_eval_cp = Some(our_eval_cp);
@@ -2605,7 +2812,8 @@ fn main() {
         "off".to_string()
     };
     println!(
-        "  Matchmaking : 1 game at a time | variants={:?} | min={}s (est>={}s) | rated={} casual={} | humans={} bots={} | dyn={}",
+        "  Matchmaking : rated=1 excl | casual={} parallel | variants={:?} | min={}s (est>={}s) | rated={} casual={} | humans={} bots={} | adapt={} ({:+} off) | dyn={}",
+        cfg.max_concurrent_casual_games,
         cfg.accept_variants,
         cfg.min_initial_sec,
         cfg.min_estimated_sec,
@@ -2613,6 +2821,8 @@ fn main() {
         cfg.accept_casual,
         cfg.accept_humans,
         cfg.accept_bots,
+        cfg.adapt_elo_to_human,
+        cfg.human_elo_offset,
         dyn_band
     );
     let [band_min, _, band_max] =
@@ -2656,6 +2866,19 @@ fn main() {
         return;
     }
 
+    let lock_path = if cfg.log_dir.is_empty() {
+        env::temp_dir().join("shamata_lichess.lock")
+    } else {
+        resolve_resource_path(&cfg.log_dir).join("shamata_lichess.lock")
+    };
+    let _instance_lock = match BotInstanceLock::acquire(&lock_path) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("[ERROR] {e}");
+            std::process::exit(1);
+        }
+    };
+
     if cfg.token.is_empty() {
         eprintln!("[ERROR] No Lichess API token configured!");
         eprintln!("Set the LICHESS_TOKEN environment variable (`bot:play` scope):");
@@ -2695,17 +2918,18 @@ fn main() {
     let initial_perfs = account.perfs;
     let tt = Arc::new(TranspositionTable::new(cfg.hash_mb));
     let pool = Arc::new(Mutex::new(SearchPool::new(cfg.threads)));
-    let active_game: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let active_games: Arc<Mutex<ActiveGamesState>> =
+        Arc::new(Mutex::new(ActiveGamesState::default()));
     let mm_state = Arc::new(Mutex::new(MatchmakerState::new()));
     spawn_auto_matchmaker(
         cfg.clone(),
         bot_id.clone(),
         initial_perfs,
         client.clone(),
-        active_game.clone(),
+        active_games.clone(),
         mm_state.clone(),
     );
-    let mut pending_accept: Option<(String, Instant)> = None;
+    let mut pending_accepts: Vec<(String, bool, Instant)> = Vec::new();
 
     let mut backoff_secs = 1u64;
     loop {
@@ -2766,14 +2990,16 @@ fn main() {
                         }
                     }
 
-                    // Expire stale pending accept guard after 8s
-                    if pending_accept
-                        .as_ref()
-                        .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(8))
-                    {
-                        pending_accept = None;
-                    }
-                    let is_busy = active_game.lock().unwrap().is_some() || pending_accept.is_some();
+                    // Expire stale pending accept guards after 8s
+                    pending_accepts.retain(|(_, _, t)| t.elapsed() <= Duration::from_secs(8));
+                    let pending_rated = pending_accepts.iter().any(|(_, r, _)| *r);
+                    let pending_casual = pending_accepts.iter().filter(|(_, r, _)| !*r).count();
+                    let is_busy = !active_games.lock().unwrap().can_accept_challenge(
+                        &cfg,
+                        ch.rated,
+                        pending_rated,
+                        pending_casual,
+                    );
 
                     let rated_tag = if ch.rated { "rated" } else { "casual" };
                     let tc_tag = ch.time_control.display_tc();
@@ -2795,7 +3021,7 @@ fn main() {
                             if let Err(e) = client.accept_challenge(&ch.id) {
                                 eprintln!("[CHALLENGE] Accept failed for {}: {e}", ch.id);
                             } else {
-                                pending_accept = Some((ch.id.clone(), Instant::now()));
+                                pending_accepts.push((ch.id.clone(), ch.rated, Instant::now()));
                             }
                         }
                         Err(reason) => {
@@ -2861,52 +3087,88 @@ fn main() {
                     if game_id.is_empty() {
                         continue;
                     }
-                    pending_accept = None;
+                    let game_rated = g.rated.unwrap_or(true);
+                    pending_accepts.retain(|(id, _, _)| id != &game_id);
                     if let Ok(mut st) = mm_state.lock() {
                         st.pending_outgoing = None;
                         st.last_idle_since = Instant::now();
                     }
 
-                    let mut slot = active_game.lock().unwrap();
-                    if let Some(ref running_id) = *slot {
-                        if running_id == &game_id {
-                            continue;
+                    let (allowed, casual_count) = {
+                        let mut slots = active_games.lock().unwrap();
+                        if slots.contains(&game_id) {
+                            (false, slots.casual_games.len())
+                        } else if game_rated {
+                            if slots.is_any_active() {
+                                eprintln!(
+                                    "[WARN] Rated game '{}' started while another game is active; skipping.",
+                                    game_id
+                                );
+                                (false, slots.casual_games.len())
+                            } else {
+                                slots.rated_game = Some(game_id.clone());
+                                (true, 0)
+                            }
+                        } else if slots.rated_game.is_some()
+                            || slots.casual_games.len() >= cfg.max_concurrent_casual_games
+                        {
+                            eprintln!(
+                                "[WARN] Casual game '{}' skipped (slots full: rated={}, casual={}).",
+                                game_id,
+                                slots.rated_game.is_some(),
+                                slots.casual_games.len()
+                            );
+                            (false, slots.casual_games.len())
+                        } else {
+                            slots.casual_games.insert(game_id.clone());
+                            (true, slots.casual_games.len())
                         }
-                        eprintln!(
-                            "[WARN] Game '{}' started while '{}' is still active; queueing skipped (1-game focus).",
-                            game_id, running_id
-                        );
+                    };
+                    if !allowed {
                         continue;
                     }
-                    *slot = Some(game_id.clone());
-                    drop(slot);
 
                     let gid = game_id;
                     let bid = bot_id.clone();
-                    let cfg_clone = cfg.clone();
+                    let mut cfg_clone = cfg.clone();
                     let eval_net_clone = nnue_net.name.clone();
                     let client_clone = client.clone();
-                    let tt_clone = tt.clone();
-                    let pool_clone = pool.clone();
+                    let (game_tt, game_pool) = if !game_rated && cfg.max_concurrent_casual_games > 1
+                    {
+                        let per_slot_hash = (cfg.hash_mb / cfg.max_concurrent_casual_games).max(16);
+                        let per_slot_threads =
+                            (cfg.threads / cfg.max_concurrent_casual_games).max(1);
+                        cfg_clone.hash_mb = per_slot_hash;
+                        cfg_clone.threads = per_slot_threads;
+                        if casual_count > 1 {
+                            cfg_clone.ponder = false;
+                        }
+                        (
+                            Arc::new(TranspositionTable::new(per_slot_hash)),
+                            Arc::new(Mutex::new(SearchPool::new(per_slot_threads))),
+                        )
+                    } else {
+                        (tt.clone(), pool.clone())
+                    };
                     let tb_clone = tb.clone();
-                    let slot_clone = active_game.clone();
+                    let slot_clone = active_games.clone();
 
                     thread::spawn(move || {
                         run_game_session(
                             gid,
+                            game_rated,
                             bid,
                             cfg_clone,
                             eval_net_clone,
                             client_clone,
-                            tt_clone,
-                            pool_clone,
+                            game_tt,
+                            game_pool,
                             tb_clone,
                             slot_clone,
                         );
                     });
                 }
                 "gameFinish" => {
-                    pending_accept = None;
                     if let Ok(mut st) = mm_state.lock() {
                         st.last_idle_since = Instant::now();
                     }
@@ -3067,7 +3329,7 @@ fn spawn_auto_matchmaker(
     bot_id: String,
     initial_perfs: BotPerfs,
     client: Arc<LichessClient>,
-    active_game: Arc<Mutex<Option<String>>>,
+    active_game: Arc<Mutex<ActiveGamesState>>,
     mm_state: Arc<Mutex<MatchmakerState>>,
 ) {
     if !cfg.auto_challenge_bots {
@@ -3097,7 +3359,7 @@ fn spawn_auto_matchmaker(
                 continue;
             }
 
-            if active_game.lock().unwrap().is_some() {
+            if active_game.lock().unwrap().is_any_active() {
                 if let Ok(mut st) = mm_state.lock() {
                     st.last_idle_since = now;
                 }
@@ -3149,7 +3411,7 @@ fn spawn_auto_matchmaker(
                 (c, i, pc, st.blocked_session.clone(), st.cooldowns.clone())
             };
 
-            if active_game.lock().unwrap().is_some() {
+            if active_game.lock().unwrap().is_any_active() {
                 continue;
             }
 
@@ -3190,7 +3452,7 @@ fn spawn_auto_matchmaker(
                 continue;
             };
 
-            if active_game.lock().unwrap().is_some() {
+            if active_game.lock().unwrap().is_any_active() {
                 continue;
             }
 
@@ -3281,6 +3543,7 @@ mod tests {
                 name: Some("Opponent".to_string()),
                 title: is_bot.then(|| "BOT".to_string()),
                 rating: Some(2600),
+                provisional: false,
             },
             dest_user: None,
             time_control: TimeControlInfo {
@@ -3436,6 +3699,7 @@ mod tests {
             name: Some("ShamataBot".to_string()),
             title: Some("BOT".to_string()),
             rating: Some(2476),
+            provisional: false,
         });
         ch.challenger.rating = Some(2726);
         assert_eq!(evaluate_challenge(&cfg, &ch, false), Ok(()));
@@ -3728,22 +3992,90 @@ mod tests {
             human_mode: false,
             style: "Practical".to_string(),
             limit_strength: true,
+            human_pacing: true,
+            adapt_elo_to_human: "always".to_string(),
+            human_elo_offset: -250,
+            unrated_human_elo: 1500,
             time_pressure: 25,
             ..Default::default()
         };
 
-        let vs_human = cfg.resolve_for_opponent(false);
-        assert!(vs_human.human_mode);
-        assert_eq!(vs_human.style, "Practical");
-        assert!(vs_human.limit_strength);
-        assert_eq!(vs_human.time_pressure, 25);
+        // Casual human (1650) -> adaptive sparring (1400), book & cloud TB disabled
+        let vs_casual = cfg.resolve_for_opponent(false, false, Some(1650), false);
+        assert!(vs_casual.human_mode);
+        assert_eq!(vs_casual.style, "Practical");
+        assert!(vs_casual.limit_strength);
+        assert_eq!(vs_casual.elo, 1400);
+        assert!(!vs_casual.own_book);
+        assert!(!vs_casual.cloud_tablebase);
+        assert!(vs_casual.human_pacing);
+        assert_eq!(vs_casual.time_pressure, 25);
 
-        let vs_bot = cfg.resolve_for_opponent(true);
+        // Casual provisional human -> unrated fallback (1500)
+        let vs_prov = cfg.resolve_for_opponent(false, false, Some(2100), true);
+        assert!(vs_prov.limit_strength);
+        assert_eq!(vs_prov.elo, 1500);
+        assert!(!vs_prov.own_book);
+
+        // Casual GM human (2800 -> 2550 >= 2450) -> keeps own_book
+        let vs_gm = cfg.resolve_for_opponent(false, false, Some(2800), false);
+        assert!(vs_gm.limit_strength);
+        assert_eq!(vs_gm.elo, 2550);
+        assert!(vs_gm.own_book);
+
+        // HARD RATED GUARD: even with limit_strength=true and adapt_elo_to_human="always",
+        // Rated games MUST NEVER downgrade strength or enable HumanPacing!
+        let vs_rated_human = cfg.resolve_for_opponent(false, true, Some(1200), false);
+        assert!(vs_rated_human.human_mode);
+        assert!(!vs_rated_human.limit_strength);
+        assert!(!vs_rated_human.human_pacing);
+
+        let vs_bot = cfg.resolve_for_opponent(true, true, Some(2600), false);
         assert!(!vs_bot.human_mode);
         assert_eq!(vs_bot.style, "Balanced");
         assert!(!vs_bot.limit_strength);
+        assert!(!vs_bot.human_pacing);
         assert_eq!(vs_bot.time_pressure, 0);
         assert_eq!(vs_bot.sparring_focus, "Normal");
+    }
+
+    #[test]
+    fn multi_slot_casual_and_lockfile_collision_guard() {
+        let cfg = BotConfig {
+            max_concurrent_casual_games: 2,
+            ..Default::default()
+        };
+        let mut slots = ActiveGamesState::default();
+        assert!(slots.can_accept_challenge(&cfg, true, false, 0));
+        assert!(slots.can_accept_challenge(&cfg, false, false, 0));
+        // Pending Rated accept blocks ALL incoming challenges (both Rated and Casual!)
+        assert!(!slots.can_accept_challenge(&cfg, false, true, 0));
+        assert!(!slots.can_accept_challenge(&cfg, true, true, 0));
+
+        slots.casual_games.insert("c1".to_string());
+        assert!(!slots.can_accept_challenge(&cfg, true, false, 0)); // Rated blocked while casual active
+        assert!(slots.can_accept_challenge(&cfg, false, false, 0)); // 2nd casual allowed
+        assert!(!slots.can_accept_challenge(&cfg, false, false, 1)); // pending takes 2nd slot
+
+        slots.casual_games.insert("c2".to_string());
+        assert!(!slots.can_accept_challenge(&cfg, false, false, 0)); // full
+
+        slots.casual_games.clear();
+        slots.rated_game = Some("r1".to_string());
+        assert!(!slots.can_accept_challenge(&cfg, true, false, 0));
+        assert!(!slots.can_accept_challenge(&cfg, false, false, 0));
+
+        let lock_path = env::temp_dir().join(format!(
+            "shamata_lichess_lock_test_{}.lock",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&lock_path);
+        let first = BotInstanceLock::acquire(&lock_path).expect("first lock succeeds");
+        assert!(BotInstanceLock::acquire(&lock_path).is_err());
+        drop(first);
+        let second = BotInstanceLock::acquire(&lock_path).expect("re-acquire after drop");
+        drop(second);
+        let _ = fs::remove_file(&lock_path);
     }
 
     #[test]
@@ -3848,12 +4180,14 @@ mod tests {
                 name: Some("U1".to_string()),
                 title: is_bot.then(|| "BOT".to_string()),
                 rating: Some(2400),
+                provisional: false,
             },
             dest_user: Some(PlayerSummary {
                 id: Some("shamatabot".to_string()),
                 name: Some("ShamataBot".to_string()),
                 title: Some("BOT".to_string()),
                 rating: Some(2490),
+                provisional: false,
             }),
             decline_reason_key: None,
             decline_reason: None,
