@@ -361,32 +361,80 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         continue-on-error: true
         with:
           subject-path: "release-assets/Shamata-NNUE-*"
+
+      - name: Extract Release Notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-version.outputs.release_tag }}"
+          VER="${{ needs.check-version.outputs.release_ver }}"
+          python3 - "$TAG" "$VER" <<'PY'
+          import pathlib, re, subprocess, sys
+          tag, ver = sys.argv[1], sys.argv[2]
+          cl = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pat = re.compile(rf"^##\s+\[{re.escape(ver)}\](?:\s|$)", re.MULTILINE)
+          m = pat.search(cl)
+          if m:
+              start = m.end()
+              nxt = re.search(r"^##\s+\[", cl[start:], re.MULTILINE)
+              body = cl[start:start + nxt.start()].strip() if nxt else cl[start:].strip()
+          else:
+              body = f"**Shamata NNUE {tag}** — Multi-platform release."
+          prev = ""
+          try:
+              tags = [t.strip() for t in subprocess.check_output(["git", "tag", "--sort=-v:refname"], text=True).splitlines() if re.match(r"^v?\d+\.\d+\.\d+", t.strip())]
+              if tag in tags and tags.index(tag) + 1 < len(tags):
+                  prev = tags[tags.index(tag) + 1]
+              elif tags and tags[0] != tag:
+                  prev = tags[0]
+          except Exception:
+              pass
+          compare = f"https://github.com/Inectha/Shamata-NNUE/compare/{prev}...{tag}" if prev else f"https://github.com/Inectha/Shamata-NNUE/commits/{tag}"
+          notes = f"""{body}
+
+### Downloads
+| Package | Target CPU | Best For |
+| :--- | :--- | :--- |
+| `Shamata-NNUE-{ver}-Windows-x64-avx2.zip` | `x86-64-v3` (AVX2) | Most modern Windows PCs (**recommended**) |
+| `Shamata-NNUE-{ver}-Windows-x64-avx512.zip` | `x86-64-v4` (AVX-512BW) | Zen 4 / Ice Lake+ desktops |
+| `Shamata-NNUE-{ver}-Windows-x64-v2.zip` | `x86-64-v2` (SSE4.1) | Older Windows PCs & GUI compatibility (runtime AVX2 dispatch) |
+| `Shamata-NNUE-{ver}-Linux-x64-{{v2,avx2,avx512}}.tar.gz` | `x86-64` Linux | Linux GUIs, CCRL, OpenBench & Lichess bots |
+| `Shamata-NNUE-{ver}-Linux-arm64-neon.tar.gz` | `ARM64 NEON` | ARM servers, SBCs & Raspberry Pi 4+ |
+| `Shamata-NNUE-{ver}-macOS-arm64-neon.tar.gz` | `Apple Silicon NEON` | Apple M1/M2/M3/M4 Macs |
+
+All archives include the embedded **`gen13_v2.nnue`** network (no extra files required). Verify integrity with `SHA256SUMS.txt` and inspect supply-chain metadata in `sbom.spdx.json`.
+
+**Full Changelog**: {compare}
+"""
+          pathlib.Path("RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
+          PY
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.check-version.outputs.release_tag }}
           name: "Shamata NNUE ${{ needs.check-version.outputs.release_tag }}"
+          body_path: RELEASE_NOTES.md
           prerelease: ${{ needs.check-version.outputs.is_prerelease == 'true' }}
           make_latest: ${{ needs.check-version.outputs.is_prerelease != 'true' && 'true' || 'false' }}
-          generate_release_notes: true
+          generate_release_notes: false
           files: release-assets/*
 
       - name: Dispatch engine-updated event to Shamata GUI (guarded)
         env:
-          CROSS_REPO_PAT: ${{ secrets.CROSS_REPO_PAT }}
+          CROSS_REPO_PAT: ${{ secrets.CROSS_REPO_PAT || secrets.SHAMATA_APP_DISPATCH_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
           if [ -z "${CROSS_REPO_PAT:-}" ]; then
-            echo "CROSS_REPO_PAT not configured; skipping cross-repo dispatch."
+            echo "::warning::Neither CROSS_REPO_PAT nor SHAMATA_APP_DISPATCH_TOKEN is configured; skipping cross-repo dispatch to Inectha/Shamata-GUI."
             exit 0
           fi
-          WIN_SHA="$(grep 'Windows-x64-avx2.zip' release-assets/SHA256SUMS.txt | awk '{print $1}' | head -n1 || true)"
+          WIN_SHA="$(grep 'Windows-x64-v2.zip' release-assets/SHA256SUMS.txt | awk '{print $1}' | head -n1 || true)"
           PAYLOAD="$(printf '{"event_type":"engine-updated","client_payload":{"version":"%s","tag":"%s","sha256":"%s","schema_version":2,"license":"GPL-3.0-only"}}' \
             "${{ needs.check-version.outputs.release_ver }}" \
             "${{ needs.check-version.outputs.release_tag }}" \
@@ -394,5 +442,5 @@ jobs:
           curl -fsSL -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${CROSS_REPO_PAT}" \
-            "https://api.github.com/repos/Inectha/Shamata/dispatches" \
+            "https://api.github.com/repos/Inectha/Shamata-GUI/dispatches" \
             -d "${PAYLOAD}"

@@ -31,17 +31,17 @@ jobs:
             echo "target=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Trigger Inectha/Shamata sync-engine workflow (guarded)
+      - name: Trigger Inectha/Shamata-GUI sync-engine workflow (guarded)
         env:
-          GH_TOKEN: ${{ secrets.SHAMATA_APP_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ secrets.SHAMATA_APP_DISPATCH_TOKEN || secrets.CROSS_REPO_PAT }}
           TARGET_REF: ${{ steps.ref.outputs.target }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::Secret SHAMATA_APP_DISPATCH_TOKEN is not set; skipping cross-repo dispatch to Inectha/Shamata."
+            echo "::warning::Neither SHAMATA_APP_DISPATCH_TOKEN nor CROSS_REPO_PAT is set; skipping cross-repo dispatch to Inectha/Shamata-GUI."
             exit 0
           fi
 
-          gh api repos/Inectha/Shamata/dispatches \
+          gh api repos/Inectha/Shamata-GUI/dispatches \
             -f event_type=engine-updated \
             -F "client_payload[ref]=$TARGET_REF"
-          echo "Dispatched engine-updated for ref '$TARGET_REF' to Inectha/Shamata."
+          echo "Dispatched engine-updated for ref '$TARGET_REF' to Inectha/Shamata-GUI."
