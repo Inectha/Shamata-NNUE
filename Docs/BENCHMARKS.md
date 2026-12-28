@@ -27,7 +27,14 @@ Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.
 | 2026-12-19 | `0.2.0-m1-gen11` | NNUE `SHNN` v1 `gen11_c768.nnue` (`20.28M` pure RL) | `2418143` | 1171 | 2065023 | **`-16.9%` nodes** vs `gen9_p26` (`2,910,193`), `+68.6 Elo` (`LOS 99.98%`) |
 | 2026-12-19 | `0.2.0-m3-gen12` | NNUE `SHNN` v2 `gen12_v2.nnue` (`20.28M` pure RL) | `2247195` | 1268 | 1772235 | `-22.8%` nodes vs `gen9_p26`, maar overfit (`-115.2 Elo` vs `gen11_c768` → parked per `[L13]`) |
 | 2026-12-19 | **`0.2.0` GA** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | **1151** | **`2100906`** | Standalone GA audit (`69/69` tests incl. `lichess`, `0` warnings, `-16.9%` nodes vs `0.1.0`) |
-| 2026-12-20 | **`0.2.1` (M6)** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | **2102** | **1150401** | M6 audit (`[L09]` WDL + `[L14]` `HumanGM` blitz recovery): exact zero-regressie `Objective` node-signature (`69` base + `12` `lichess` + `62` `scalar-nnue` groen, `0` warnings) |
+| 2026-12-20 | **`0.2.1` (M6)** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | 2102 | 1150401 | M6 audit (`[L09]` WDL + `[L14]` `HumanGM` blitz recovery): exact zero-regressie `Objective` node-signature (meting onder achtergrondlast; `69` base + `12` `lichess` + `62` `scalar-nnue` groen, `0` warnings) |
+| 2026-12-26 | **`0.2.1` (idle baseline)** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | **1082** | **2234882** | Schone idle referentiemeting van `release/shamata-0.2.1.exe` vóór `0.2.2`-patches |
+| 2026-12-26 | **`0.2.2` (TT-skip only)** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2418143`** | 1144 | 2113761 | Non-functional duplicate-write skip (`src/tt.rs`): exact zero drift; `10T` `bench 11 10` `9.93M → 9.97M nps`, `K1W80oFk_m89` `+3.1%` |
+| 2026-12-26 | **`0.2.2` (GA)** | NNUE `Chess768` **`<embedded>` (`gen11_c768`)** | **`2455541`** | **1157** | **2122334** | TT-skip + `qsearch` safety (`+6.95 Elo`) + `pvs` ext cap (`+5.21 Elo`, `IODSb5R3 m61 10T d=7→12`, `seldepth 63→50`); `84/84` tests (`64` lib + `13` lichess + `3` datagen + `3` export + `1` train) groen, `0` warnings |
+| 2026-12-27 | `0.3.0-f2-p1-finny` | NNUE `Chess768` `<embedded>` (`gen11_c768`) | `2455541` | 1349 | 1820267 | Patch 4A (`P1` Finny `net_id`-invalidatie): non-functional voor single-net `bench 9 1`, exact `2455541` nodes, `73/73` base tests groen (`0` warnings) |
+| 2026-12-27 | **`0.3.0-fase2`** | NNUE `SHNN` v2 **`<embedded>` (`gen13_v2`, `58.37M`)** | **`1966376`** | **1242** | **1583233** | Schone idle meting (`HalfKAv2-hm`, `12` king-buckets, `HL=768`, `8` out-buckets, lazy Finny): **`-19.9%` nodes** vs `gen11_c768` (`2455541`); `bench 11 10` = `25580078` nodes / `3810 ms` (`6713931 nps`); `86/86` tests incl. `lichess` + `65/65` `scalar-nnue` groen (`0` warnings) |
+| 2026-12-27 | **`0.3.0-w4-final`** | NNUE `SHNN` v2 **`<embedded>` (`gen13_v2`) + `damp_rule50`** | **`1966376`** | 1880 | 1045944 | Wave 4 final (`damp_rule50` `halfmove>=24`, max `25%`: **`+10.08 ± 16.44 Elo`**, `LOS 88.55%`, `1000g`): exact `0%` node-bloat op `bench 9 1`; `74/74` base tests groen (`0` warnings; audit-timing na compile) |
+| 2026-12-27 | **`0.3.0` (GA)** | NNUE `SHNN` v2 **`<embedded>` (`gen13_v2`, `58.37M`)** | **`1966376`** | **1126** | **1746337** | Schone idle GA-meting (`release/shamata-0.3.0.exe`): `damp_rule50` + materiaal-WDL + `SHAMATA_JSON 2.0` + `P1` `Board::from_fen`; **`88/88` tests incl. `lichess` + `67/67` `scalar-nnue` groen (`0` warnings)** |
 
 *(Historische 6-FEN `bench 7 1` vóór audit-opschoning: `156565` nodes in `90 ms`, `1739611 nps`.)*
 
@@ -37,3 +44,7 @@ Vaste referentiemetingen voor de canonieke **32-FEN benchmark-suite** (`shamata.
 |-------|--------|---------|-----------------|------------------------|
 | 2026-12-17 | `0.1.0-fase1b` | Scalar (`--features scalar-nnue`) | 1970049 | 1.00x |
 | 2026-12-17 | `0.1.0-fase1b` | AVX2 (standaard) | 2336181 | 1.19x |
+| 2026-12-27 | `0.3.0-fase2` (`SHNN` v2 `gen13_v2`) | Scalar (`--features scalar-nnue`) | 1296226 | 1.00x (exact `1966376` nodes) |
+| 2026-12-27 | `0.3.0-fase2` (`SHNN` v2 `gen13_v2`) | AVX2 (standaard) | 1583233 | 1.22x (exact `1966376` nodes) |
+| 2026-12-27 | `0.3.0` GA (`SHNN` v2 `gen13_v2`) | Scalar (`--features scalar-nnue`) | 1387703 | 1.00x (exact `1966376` nodes) |
+| 2026-12-27 | `0.3.0` GA (`SHNN` v2 `gen13_v2`) | AVX2 (standaard) | 1746337 | 1.26x (exact `1966376` nodes) |

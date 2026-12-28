@@ -1,6 +1,6 @@
 # Shamata NNUE — Architectuur & Binair Formaat (v1 Specificatie)
 
-> **Status:** Actief voor `0.2.1` (`ARCH_ID = 1`, `<embedded>` = `nets/gen11_c768.nnue`; `SHNN` v2 `ARCH_ID = 2` is runtime-gereed en geparkeerd voor `0.3.0`).  
+> **Status:** Actief voor `0.3.0` (`ARCH_ID = 2` `SHNN` v2, `<embedded>` = `nets/gen13_v2.nnue`, `"gen13-v2-58m"`, `14,181,968` B; `SHNN` v1 `ARCH_ID = 1` blijft volledig backwards-compatible via `EvalFile`).  
 > Dit document vormt het bindende contract tussen de netwerktrainer (`bullet` / export-tooling) en de Rust-inferentie in `src/nnue/`. Gewichten, feature-indexering, kwantisatie en SIMD-afronding moeten bit-identiek overeenkomen.
 
 ---

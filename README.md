@@ -1,26 +1,29 @@
 <p align="center">
-  <img src="assets/shamata-nnue-logo.png" alt="Shamata NNUE Logo" width="160" />
+  <img src="assets/shamata-nnue-logo.png" alt="Shamata NNUE Logo" width="108" />
 </p>
 
 <h1 align="center">Shamata NNUE</h1>
 
 <p align="center">
-  <strong>Original UCI Chess Engine in Rust — Fast NNUE Evaluation, Practical HumanGM Mode &amp; Native Lichess Bot.</strong>
+  <strong>See the best move — and the human move.</strong><br />
+  100% original Rust UCI chess engine with self-trained NNUE evaluation, practical HumanGM play &amp; native Lichess bot.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Inectha/Shamata-NNUE/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Inectha/Shamata-NNUE/ci.yml?branch=main&label=CI&logo=github" alt="CI Status" /></a>
-  <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/v/release/Inectha/Shamata-NNUE?include_prereleases&label=Release" alt="Latest Release" /></a>
-  <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/downloads/Inectha/Shamata-NNUE/total?label=Downloads" alt="Total Downloads" /></a>
-  <img src="https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust" alt="Rust 2021" />
-  <img src="https://img.shields.io/badge/NNUE-gen11__c768%20%7C%20SHNN%20v1%2Fv2-00b4d8" alt="NNUE gen11_c768 SHNN v1/v2" />
-  <img src="https://img.shields.io/badge/Protocol-UCI-4a4e69" alt="UCI Protocol" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0" /></a>
+  <a href="https://github.com/Inectha/Shamata-NNUE/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Inectha/Shamata-NNUE/ci.yml?branch=main&style=flat-square&label=CI&labelColor=2C2824&color=4E7A5B&logo=github" alt="CI Status" /></a>
+  <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/v/release/Inectha/Shamata-NNUE?include_prereleases&style=flat-square&label=Release&labelColor=2C2824&color=C99A5B" alt="Latest Release" /></a>
+  <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/downloads/Inectha/Shamata-NNUE/total?style=flat-square&label=Downloads&labelColor=2C2824&color=8B6F47" alt="Total Downloads" /></a>
+  <img src="https://img.shields.io/badge/Rust-2021%20Edition-8B6F47?style=flat-square&labelColor=2C2824&logo=rust&logoColor=FAF7F1" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/NNUE-gen13__v2%20%7C%20SHNN%20v2-C99A5B?style=flat-square&labelColor=2C2824" alt="NNUE gen13_v2 SHNN v2" />
+  <img src="https://img.shields.io/badge/Protocol-UCI-4E7A5B?style=flat-square&labelColor=2C2824" alt="UCI Protocol" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2C2824?style=flat-square&labelColor=2C2824&color=8B6F47" alt="License: GPL-3.0" /></a>
 </p>
 
 ---
 
 **Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and custom **NNUE (`SHNN` v1)** evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
+
+> **Just want to play, analyze games, or train openings?** Download **[Shamata Chess Studio](https://github.com/Inectha/Shamata-GUI)** — this engine is already bundled and ready to use out of the box.
 
 It runs two complementary modes on top of a single high-speed search core:
 
@@ -40,29 +43,37 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 | **`Shamata-NNUE-<ver>-Linux-x64.tar.gz`** | `x86-64` / `x86-64-v3` | Linux GUIs, cutechess / fastchess, servers |
 | **`SHA256SUMS.txt`** | All packages | Checksum verification |
 
+*Not sure which Windows package to pick? Choose **`avx2`** for almost any PC from the last 10 years, or the portable **`x64`** build for older hardware.*
+
 ### Installing in a Chess GUI
 
 1. Download and extract the archive matching your OS/CPU.
 2. Open your UCI chess GUI (**[Shamata Chess Studio](https://github.com/Inectha/Shamata-GUI)**, **En Croissant**, **Arena**, **Lucas Chess**, **ChessBase**, or **Cute Chess**).
 3. Add **`shamata.exe`** (or `./shamata` on Linux) as a UCI engine.
-4. By default `EvalFile = <embedded>` uses the compile-time embedded **`gen11_c768.nnue`** (`20.28M` RL dataset, `SHNN` v1) network, so the engine plays at full strength immediately out of the box with no external files required. Point `EvalFile` to any compatible `SHNN` v1/v2 `.nnue` network to experiment with alternate nets.
+4. By default `EvalFile = <embedded>` uses the compile-time embedded **`gen13_v2.nnue`** (`58.37M` multi-gen RL dataset, `SHNN` v2 `HalfKAv2-hm`) network, so the engine plays at full strength immediately out of the box with no external files required. Point `EvalFile` to any compatible `SHNN` v1/v2 `.nnue` network to experiment with alternate nets.
 5. *(Optional)* Enable `OwnBook = true` with `BookFile` pointing to a Polyglot `.bin` book, and point `SyzygyPath` to your 3/4/5-piece `.rtbw`/`.rtbz` tablebase directory.
 
 ---
 
-## NNUE Architecture (`SHNN` v1)
+## 100% Original &amp; Reproducible
+
+Every line of Rust search code, self-play data generation (`gen1 → gen11`), and NNUE training script in **Shamata NNUE** is 100% original work — zero copied engines and zero third-party neural-network weights. The full pipeline (`datagen`, `train_nnue`, `tools/train_gpu.py`) and benchmark/SPRT logs live in this repository for full transparency and future CCRL/CEGT verification (see [`Docs/ORIGINALITY.md`](Docs/ORIGINALITY.md)).
+
+---
+
+## NNUE Architecture (`SHNN` v2, with v1 Backwards-Compatibility)
 
 Shamata NNUE implements a clean, documented binary contract between training and Rust inference (see [`Docs/NNUE_SPEC.md`](Docs/NNUE_SPEC.md)):
 
 | Component | Specification |
 | :--- | :--- |
-| **Format** | `"SHNN"` v1 binary (`64`-byte header + `i16` payload, `64`-byte aligned) |
-| **Architecture (`ARCH_ID = 1`)** | Dual-Perspective `(768 → 512) × 2 → 1` (`Chess768`) |
+| **Format** | `"SHNN"` v2 binary (`64`-byte header + `14,181,968` B total, `64`-byte aligned; `SHNN` v1 remains supported via `EvalFile`) |
+| **Architecture (`ARCH_ID = 2`)** | `HalfKAv2-hm` (`12` horizontally mirrored king buckets, `9,216 → 768 × 2 → 8` output buckets, dual fused factorizers) |
 | **Activation** | `SCReLU` (clipped squared ReLU) |
 | **Quantization** | `QA = 255`, `QB = 64`, `OUT_WEIGHT_MAX = 127`, `EVAL_SCALE = 400` |
-| **Incremental Updates** | Ply-indexed `AccumulatorStack` inside `Searcher` with lazy `DirtyPiece` updates (zero NNUE state in `Board`) |
-| **Inference Backends** | Overflow-proof **AVX2** (default, **1.19×** faster) & bit-identical **Scalar** fallback (`--features scalar-nnue`) |
-| **Training Pipeline** | Multi-threaded Rust `datagen` + `train_nnue` (AdamW `SCReLU`) and GPU trainer (`tools/train_gpu.py`) |
+| **Incremental Updates** | Ply-indexed `AccumulatorStackV2` inside `Searcher` with lazy `DirtyPiece` updates & 48-slot `FinnyEntry` caches (zero NNUE state in `Board`) |
+| **Inference Backends** | Overflow-proof **AVX2** (default, **1.22×** faster) & bit-identical **Scalar** fallback (`--features scalar-nnue`) |
+| **Training Pipeline** | Multi-threaded Rust `datagen` + GPU trainer (`tools/train_gpu.py --arch v2`) and pure-Rust `train_nnue` reference |
 
 ---
 
@@ -86,6 +97,14 @@ All matches are recorded in [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md). Key mileston
 | **`0.2.0` (`<embedded>` `gen11_c768`)** | **`0.1.0` (`gen9_p26`)** | **`2+0.02`** | **400** | **`+95.3 ± 29.1`** | **`LOS 100.0%`** | **`0.2.0` Gate 1 Pass (`63.38%`)** |
 | **`0.2.0` (`<embedded>` `gen11_c768`)** | **`shamata-0.20.0.exe` (HCE)** | **`2+0.02`** | **200** | **`+100.0 ± 45.1`** | **`LOS 100.0%`** | **`0.2.0` Gate 2 Pass (`64.00%`)** |
 | **`0.2.0-4T` (`<embedded>` `gen11_c768`)** | **`0.2.0-1T`** | **`3+0.03`** | **40** | **`+214.9 ± 87.2`** | **`LOS 100.0%`** | **Lazy SMP `77.50%` (`Hash=64`)** |
+| **`0.2.2-qs` (`qsearch` draw + `qply>=8`)** | **`0.2.1`** | **`2+0.02`** | **400** | **`+6.95 ± 24.23`** | **`LOS 71.3%`** | **Patch 2 Pass (`51.00%`)** |
+| **`0.2.2-ext` (`in_check` + `double_ext<6`)** | **`0.2.2-qs`** | **`2+0.02`** | **400** | **`+5.21 ± 24.94`** | **`LOS 65.9%`** | **Patch 3 Pass (`IODSb5R3 d=7→12`)** |
+| **`0.3.0-fase2` (`<embedded>` `gen13_v2`)** | **`0.2.2-base` (`gen11_c768`)** | **`2+0.02`** | **600** | **`+36.03 ± 23.75`** | **`LOS 99.86%`** | **Fase 2 Pass (`55.17%`, `-19.9%` nodes)** |
+| **`0.3.0-4T` (`<embedded>` `gen13_v2`)** | **`0.3.0-1T`** | **`3+0.03`** | **40** | **`+240.82 ± 111.15`** | **`LOS 100.0%`** | **Lazy SMP `80.00%` (`Hash=64`)** |
+| **`0.3.0` (`<embedded>` `gen13_v2`)** | **`shamata-0.20.0.exe` (HCE)** | **`2+0.02`** | **200** | **`+126.97 ± 41.89`** | **`LOS 100.0%`** | **Standalone GA HCE (`67.50%`)** |
+| **`0.3.0` (`2C`, `Hash=32`)** | **`0.2.1` (`gen11_c768`)** | **`5+0.05`** | **200** | **`+27.85 ± 36.64`** | **`LOS 93.4%`** | **LTC Blitz (`54.00%`, `2+0.02` `800g` `2C`: `+14.8`)** |
+| **`0.3.0-w4.4` (`damp_rule50`)** | **`0.3.0-v2-base`** | **`2+0.02`** | **1000** | **`+10.08 ± 16.44`** | **`LLR +0.68` (`88.55%`)** | **Wave 4 Kept (`0%` node bloat)** |
+| `0.3.0-HumanGM` (`Balanced`) | `0.3.0-Objective` | `5+0.05` | 400 | `-13.03 ± 26.46` | `LOS 16.6%` | **Fase 4.2 Pass** (zero collapse) |
 
 ### Canonical 32-FEN Benchmark (`bench 9 1`, Release Build)
 
@@ -99,7 +118,9 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | `0.1.0-fase4` | `gen9_p26.nnue` (AVX2) | `2,910,193` | `1,383` | `2,104,261` | `corr16k` + `lmr1024` + NNUE WDL |
 | **`0.1.0` (GA)** | **`<embedded>` `gen9_p26.nnue` (AVX2)** | **`2,910,193`** | **`1,320`** | **`2,204,691`** | **Standalone release binary (`release/shamata-0.1.0.exe`)** |
 | **`0.2.0` (GA)** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,418,143`** | **`1,151`** | **`2,100,906`** | **`-16.9%` nodes vs `0.1.0`, `69/69` tests** |
-| **`0.2.1`** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,418,143`** | **`2,090`** | **`1,157,006`** | **Zero `Objective` node regression, `81/81` tests (default + `lichess`)** |
+| **`0.2.1`** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,418,143`** | **`1,082`** | **`2,234,882`** | **Zero `Objective` node regression, `81/81` tests (default + `lichess`)** |
+| **`0.2.2`** | **`<embedded>` `gen11_c768.nnue` (AVX2)** | **`2,455,541`** | **`1,157`** | **`2,122,334`** | **TT duplicate-skip + `qsearch`/`pvs` ext caps, `84/84` tests (default + `lichess`)** |
+| **`0.3.0`** | **`<embedded>` `gen13_v2.nnue` (AVX2)** | **`1,966,376`** | **`1,126`** | **`1,746,337`** | **`SHNN` v2 (`-19.9%` nodes), `damp_rule50`, Material-WDL, `SHAMATA_JSON 2.0`, `1.26×` vs scalar, `88/88` tests** |
 
 ---
 
@@ -111,7 +132,7 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | `Threads` | `spin` | `1` | `1 – 64` | Lazy SMP search threads |
 | `MultiPV` | `spin` | `1` | `1 – 10` | Number of principal variations |
 | `Ponder` | `check` | `true` | `true / false` | Enable pondering support |
-| `EvalFile` | `string` | `<embedded>` | Path or `<embedded>` | External `.nnue` network file (`SHNN` v1) |
+| `EvalFile` | `string` | `<embedded>` | Path or `<embedded>` | External `.nnue` network file (`SHNN` v1/v2) |
 | `OwnBook` | `check` | `false` | `true / false` | Use Polyglot opening book |
 | `BookFile` | `string` | `books/gm2001.bin` | File path | Path to Polyglot `.bin` book |
 | `SyzygyPath` | `string` | `syzygy` | Directory path | Path to 3/4/5-piece Syzygy tablebases |

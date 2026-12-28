@@ -18,7 +18,7 @@ use crate::bitboard::{
     bit, pop_lsb, KING_ATTACKS, KNIGHT_ATTACKS, NOT_FILE_A, NOT_FILE_H, PAWN_ATTACKS,
 };
 use crate::board::Board;
-use crate::human::{compute_objective_wdl, decide_human_move, HumanConfig};
+use crate::human::{compute_objective_wdl_with_material, decide_human_move, HumanConfig};
 use crate::movegen::{
     generate_legal_moves, generate_pseudo_legal, generate_tactical, is_pseudo_legal, MoveList,
     MAX_MOVES,
@@ -77,6 +77,16 @@ struct CorrKeys {
 fn update_corr_entry(entry: &mut i16, diff: i32, weight: i32) {
     let val = ((*entry as i32) * (1024 - weight) + diff * weight) / 1024;
     *entry = val.clamp(-CORR_MAX, CORR_MAX) as i16;
+}
+
+/// Mild high-threshold 50-move-rule damping (0% for `halfmove <= 24`, max 25% at `halfmove == 100`).
+#[inline(always)]
+fn damp_rule50(eval: i32, halfmove: u16) -> i32 {
+    if halfmove < 24 || eval.abs() >= 20_000 {
+        return eval;
+    }
+    let excess = (halfmove - 24).min(76) as i32;
+    (eval * (304 - excess)) / 304
 }
 
 /// Multi-table NNUE eval-to-search residual correction history (`16K` entries per table).
@@ -693,7 +703,9 @@ pub struct SearchResult {
     pub best_move: Move,
     pub score: i32,
     pub depth: u8,
+    pub seldepth: u8,
     pub nodes: u64,
+    pub time_ms: u64,
     pub pv_lines: Vec<PvLine>,
     pub shallow_scores: Vec<(Move, i32)>,
     /// Cumulative root subtree node counts per legal root move (sorted descending by nodes).
@@ -835,6 +847,7 @@ pub struct Searcher<'a> {
     local_nodes: u64,
     flushed_nodes: u64,
     seldepth: usize,
+    root_depth: u8,
     aborted: bool,
     pv_table: [[Move; MAX_PLY]; MAX_PLY],
     pv_length: [usize; MAX_PLY],
@@ -937,6 +950,7 @@ impl<'a> Searcher<'a> {
             local_nodes: 0,
             flushed_nodes: 0,
             seldepth: 0,
+            root_depth: 0,
             aborted: false,
             pv_table: [[Move::NONE; MAX_PLY]; MAX_PLY],
             pv_length: [0; MAX_PLY],
@@ -1104,12 +1118,15 @@ impl<'a> Searcher<'a> {
         self.killers.fill([Move::NONE; 2]);
 
         let legal_root_moves = generate_legal_moves(board);
+        let wdl_material = board.wdl_material();
         if legal_root_moves.is_empty() {
             return SearchResult {
                 best_move: Move::NONE,
                 score: 0,
                 depth: 0,
+                seldepth: 0,
                 nodes: 0,
+                time_ms: 0,
                 pv_lines: Vec::new(),
                 shallow_scores: Vec::new(),
                 root_nodes: Vec::new(),
@@ -1161,6 +1178,7 @@ impl<'a> Searcher<'a> {
             }
 
             self.seldepth = 0;
+            self.root_depth = depth;
             self.excluded_root.clear();
             let mut iter_lines: Vec<PvLine> = Vec::with_capacity(multi_pv);
 
@@ -1184,7 +1202,7 @@ impl<'a> Searcher<'a> {
                     let mut alpha = (center - delta).max(-INF);
                     let mut beta = (center + delta).min(INF);
                     loop {
-                        let s = self.pvs(board, depth, alpha, beta, 0, true, false);
+                        let s = self.pvs(board, depth, alpha, beta, 0, true, false, 0);
                         if self.aborted {
                             break s;
                         }
@@ -1206,7 +1224,7 @@ impl<'a> Searcher<'a> {
                         }
                     }
                 } else {
-                    self.pvs(board, depth, -INF, INF, 0, true, false)
+                    self.pvs(board, depth, -INF, INF, 0, true, false, 0)
                 };
 
                 if self.aborted {
@@ -1298,7 +1316,7 @@ impl<'a> Searcher<'a> {
                 final_lines = iter_lines;
 
                 if self.limits.emit_info {
-                    self.print_uci_info(depth, &final_lines);
+                    self.print_uci_info(depth, &final_lines, wdl_material);
                 }
 
                 if self.aborted {
@@ -1312,7 +1330,9 @@ impl<'a> Searcher<'a> {
                             best_move,
                             score: best_score,
                             depth: completed_depth,
+                            seldepth: (self.seldepth as u8).max(completed_depth),
                             nodes: self.shared_nodes.load(Ordering::Relaxed),
+                            time_ms: self.start.elapsed().as_millis().max(1) as u64,
                             pv_lines: final_lines.clone(),
                             shallow_scores: shallow_scores.clone(),
                             root_nodes: self.build_root_nodes(best_move),
@@ -1388,7 +1408,9 @@ impl<'a> Searcher<'a> {
             best_move,
             score: best_score,
             depth: completed_depth,
+            seldepth: (self.seldepth as u8).max(completed_depth),
             nodes: self.local_nodes,
+            time_ms: self.start.elapsed().as_millis().max(1) as u64,
             pv_lines: final_lines,
             shallow_scores,
             root_nodes,
@@ -1428,7 +1450,7 @@ impl<'a> Searcher<'a> {
         (q_ev, static_ev)
     }
 
-    fn print_uci_info(&self, depth: u8, lines: &[PvLine]) {
+    fn print_uci_info(&self, depth: u8, lines: &[PvLine], wdl_material: u32) {
         let elapsed_ms = self.start.elapsed().as_millis().max(1) as u64;
         let total_nodes = self
             .shared_nodes
@@ -1441,7 +1463,7 @@ impl<'a> Searcher<'a> {
         for (i, line) in lines.iter().enumerate() {
             let score_str = format_uci_score(line.score);
             let wdl_str = if self.limits.show_wdl {
-                let (w, d, l) = compute_objective_wdl(line.score);
+                let (w, d, l) = compute_objective_wdl_with_material(line.score, wdl_material);
                 format!(" wdl {w} {d} {l}")
             } else {
                 String::new()
@@ -1558,6 +1580,7 @@ impl<'a> Searcher<'a> {
         ply: usize,
         allow_null: bool,
         cut_node: bool,
+        double_ext: u8,
     ) -> i32 {
         if ply >= MAX_PLY - 1 {
             return self.evaluate_nnue(board, ply);
@@ -1602,7 +1625,10 @@ impl<'a> Searcher<'a> {
         }
 
         let in_check = board.in_check(board.side);
-        if in_check && depth < MAX_DEPTH {
+        if in_check
+            && depth < MAX_DEPTH
+            && ply < (self.root_depth as usize).saturating_mul(2).max(12)
+        {
             depth += 1;
         }
 
@@ -1658,7 +1684,7 @@ impl<'a> Searcher<'a> {
         let raw_eval = if in_check {
             -INF
         } else {
-            self.evaluate_nnue(board, ply)
+            damp_rule50(self.evaluate_nnue(board, ply), board.halfmove)
         };
         let mut static_eval = if in_check {
             -INF
@@ -1733,6 +1759,7 @@ impl<'a> Searcher<'a> {
                     ply + 1,
                     false,
                     !cut_node,
+                    double_ext,
                 );
                 board.unmake_null_move(prev_ep, prev_hash);
 
@@ -1744,7 +1771,16 @@ impl<'a> Searcher<'a> {
                         return beta;
                     }
                     // Verification search at high depth (depth >= 12) prevents endgame zugzwang blunders
-                    let verify = self.pvs(board, null_depth, beta - 1, beta, ply, false, false);
+                    let verify = self.pvs(
+                        board,
+                        null_depth,
+                        beta - 1,
+                        beta,
+                        ply,
+                        false,
+                        false,
+                        double_ext,
+                    );
                     if self.aborted {
                         return 0;
                     }
@@ -1789,6 +1825,7 @@ impl<'a> Searcher<'a> {
                             ply + 1,
                             true,
                             !cut_node,
+                            double_ext,
                         );
                     }
                     board.unmake_move(mv, undo);
@@ -1965,6 +2002,7 @@ impl<'a> Searcher<'a> {
                     ply,
                     false,
                     cut_node,
+                    double_ext,
                 );
                 self.excluded_move[ply] = Move::NONE;
                 self.pv_length[ply] = saved_pv_len;
@@ -1973,7 +2011,11 @@ impl<'a> Searcher<'a> {
                     return 0;
                 }
                 if s_score < singular_beta {
-                    extension = if !is_pv && s_score + 180 < singular_beta && depth < 16 {
+                    extension = if !is_pv
+                        && s_score + 180 < singular_beta
+                        && depth < 16
+                        && double_ext < 6
+                    {
                         2
                     } else {
                         1
@@ -2027,10 +2069,20 @@ impl<'a> Searcher<'a> {
             self.piece_stack[ply] = (side_idx_now * 6 + moved_p_idx) as u8;
             let new_depth =
                 ((depth as i32) - 1 + (extension as i32)).clamp(0, MAX_DEPTH as i32) as u8;
+            let child_double_ext = double_ext.saturating_add(u8::from(extension == 2));
 
             let tt_capture = tt_move != Move::NONE && tt_move.is_capture();
             let score = if legal_moves == 1 {
-                -self.pvs(board, new_depth, -beta, -alpha, ply + 1, true, false)
+                -self.pvs(
+                    board,
+                    new_depth,
+                    -beta,
+                    -alpha,
+                    ply + 1,
+                    true,
+                    false,
+                    child_double_ext,
+                )
             } else {
                 let is_bad_capture = mv.is_capture() && best_sc < -50_000;
                 let do_lmr = depth >= 3
@@ -2092,7 +2144,7 @@ impl<'a> Searcher<'a> {
 
                     let r = ((r + 256) >> 10).clamp(0, (new_depth as i32) - 1) as u8;
                     if r > 0 {
-                        self.pvs_zero(board, new_depth - r, alpha, ply + 1, true)
+                        self.pvs_zero(board, new_depth - r, alpha, ply + 1, true, child_double_ext)
                     } else {
                         alpha + 1
                     }
@@ -2101,9 +2153,25 @@ impl<'a> Searcher<'a> {
                 };
 
                 if s > alpha {
-                    s = self.pvs_zero(board, new_depth, alpha, ply + 1, !cut_node);
+                    s = self.pvs_zero(
+                        board,
+                        new_depth,
+                        alpha,
+                        ply + 1,
+                        !cut_node,
+                        child_double_ext,
+                    );
                     if s > alpha && s < beta {
-                        s = -self.pvs(board, new_depth, -beta, -alpha, ply + 1, true, false);
+                        s = -self.pvs(
+                            board,
+                            new_depth,
+                            -beta,
+                            -alpha,
+                            ply + 1,
+                            true,
+                            false,
+                            child_double_ext,
+                        );
                     }
                 }
                 s
@@ -2224,8 +2292,18 @@ impl<'a> Searcher<'a> {
         alpha: i32,
         ply: usize,
         cut_node: bool,
+        double_ext: u8,
     ) -> i32 {
-        -self.pvs(board, depth, -alpha - 1, -alpha, ply, true, cut_node)
+        -self.pvs(
+            board,
+            depth,
+            -alpha - 1,
+            -alpha,
+            ply,
+            true,
+            cut_node,
+            double_ext,
+        )
     }
 
     fn qsearch(
@@ -2242,6 +2320,13 @@ impl<'a> Searcher<'a> {
         }
         self.check_limits();
         if self.aborted {
+            return 0;
+        }
+
+        if board.halfmove >= 100
+            || board.is_search_repetition(ply)
+            || board.is_insufficient_material()
+        {
             return 0;
         }
 
@@ -2268,7 +2353,7 @@ impl<'a> Searcher<'a> {
             let corr_keys = CorrHist::keys(board);
             let side_idx = board.side.index();
             let corr = self.mem.as_ref().corr_hist.adjustment(corr_keys, side_idx);
-            let raw_eval = self.evaluate_nnue(board, ply);
+            let raw_eval = damp_rule50(self.evaluate_nnue(board, ply), board.halfmove);
             stand_pat = (raw_eval + corr).clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1);
             best_score = stand_pat;
             if ply >= MAX_PLY - 1 {
@@ -2280,7 +2365,7 @@ impl<'a> Searcher<'a> {
             if stand_pat > alpha {
                 alpha = stand_pat;
             }
-        } else if ply >= MAX_PLY - 1 {
+        } else if ply >= MAX_PLY - 1 || qply >= 8 {
             return self.evaluate_nnue(board, ply);
         }
 
@@ -3194,5 +3279,44 @@ mod tests {
         );
         assert_eq!(res.best_move.to_uci(), "d1d8");
         assert!(res.score > MATE_THRESHOLD);
+    }
+
+    #[test]
+    fn qsearch_caps_check_evasions_on_multi_queen_endgame() {
+        let board = Board::from_fen("6rQ/5R2/3k3P/p6q/8/6K1/3n4/8 w - - 0 61").unwrap();
+        let tt = Arc::new(TranspositionTable::new(16));
+        let res = run_parallel_search(
+            &board,
+            tt,
+            1,
+            SearchLimits {
+                max_depth: 7,
+                emit_info: false,
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+            None,
+        );
+        assert_eq!(res.depth, 7);
+        assert_ne!(res.best_move, Move::NONE);
+        assert!(
+            res.nodes < 2_000_000,
+            "unexpected tree explosion: {}",
+            res.nodes
+        );
+    }
+
+    #[test]
+    fn damp_rule50_preserves_early_halfmove_and_mate_scores() {
+        assert_eq!(damp_rule50(400, 0), 400);
+        assert_eq!(damp_rule50(400, 24), 400);
+        assert_eq!(damp_rule50(-400, 24), -400);
+        assert_eq!(damp_rule50(400, 100), 300);
+        assert_eq!(damp_rule50(-400, 100), -300);
+        assert_eq!(damp_rule50(400, 140), 300);
+        assert_eq!(damp_rule50(MATE_SCORE - 5, 100), MATE_SCORE - 5);
+        assert_eq!(damp_rule50(-MATE_SCORE + 5, 100), -MATE_SCORE + 5);
+        assert_eq!(damp_rule50(20_000, 100), 20_000);
+        assert!(damp_rule50(400, 62) < 400 && damp_rule50(400, 62) > 300);
     }
 }

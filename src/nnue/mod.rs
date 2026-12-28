@@ -62,7 +62,7 @@ impl NnueState {
                 *self = Self::V2(Box::default());
             }
             if let Self::V2(stack) = self {
-                stack.reset_root(board, w2);
+                stack.reset_root(board, w2, net.net_id);
             }
         } else {
             if !matches!(self, Self::V1(_)) {
@@ -152,7 +152,7 @@ pub fn active_network() -> Arc<NnueNetwork> {
         .clone()
 }
 
-/// Resets the active NNUE network to the compile-time embedded `nets/gen11_c768.nnue`.
+/// Resets the active NNUE network to the compile-time embedded `nets/gen13_v2.nnue`.
 pub fn load_embedded_network() -> Result<Arc<NnueNetwork>, NnueError> {
     let net = NnueNetwork::embedded();
     *network_slot().write().expect("NNUE RwLock not poisoned") = net.clone();
@@ -200,13 +200,15 @@ mod tests {
     #[test]
     fn embedded_network_alignment_and_loader_contract() {
         crate::attacks::init_attacks();
-        assert_eq!(NnueNetwork::embedded_bytes().len(), EXPECTED_FILE_SIZE);
+        assert_eq!(NnueNetwork::embedded_bytes().len(), V2_EXPECTED_FILE_SIZE);
         assert_eq!(NnueNetwork::embedded_bytes().as_ptr() as usize % 64, 0);
 
         let net = NnueNetwork::embedded();
-        assert_eq!(net.name, "gen11-c768-20m");
-        assert_eq!(net.as_v1().feature_weights.as_ptr() as usize % 64, 0);
-        assert_eq!(net.as_v1().feature_biases.as_ptr() as usize % 64, 0);
+        assert!(net.is_v2());
+        assert_eq!(net.name, "gen13-v2-58m");
+        let w2 = net.as_v2().expect("embedded net must be SHNN v2");
+        assert_eq!(w2.feature_weights.as_ptr() as usize % 64, 0);
+        assert_eq!(w2.feature_biases.as_ptr() as usize % 64, 0);
 
         let acc = Accumulator { vals: [[0; HL]; 2] };
         assert_eq!((&acc as *const Accumulator as usize) % 64, 0);
@@ -441,7 +443,8 @@ mod tests {
     #[test]
     fn lazy_incremental_accumulator_matches_full_recompute_on_special_fens_and_250_games() {
         crate::attacks::init_attacks();
-        let net = NnueNetwork::embedded();
+        let net = NnueNetwork::from_bytes(&build_bootstrap_bytes())
+            .expect("SHNN v1 bootstrap bytes must validate");
         let mut stack = AccumulatorStack::new();
         let mut rng = SplitMix64(0xCAFE_BABE_1234_5678);
 
@@ -650,8 +653,10 @@ mod tests {
     fn shnn_v2_lazy_finny_matches_full_recompute_on_special_fens_and_250_games() {
         crate::attacks::init_attacks();
         let bytes = build_bootstrap_v2_bytes();
-        let net = NnueNetwork::from_bytes(&bytes).expect("SHNN v2 bootstrap must validate");
-        let w2 = net.as_v2().unwrap();
+        let boot_net = NnueNetwork::from_bytes(&bytes).expect("SHNN v2 bootstrap must validate");
+        let boot_w2 = boot_net.as_v2().unwrap();
+        let net = NnueNetwork::embedded();
+        let w2 = net.as_v2().expect("embedded net must be SHNN v2");
         let mut stack = AccumulatorStackV2::new();
         let mut rng = SplitMix64(0xFEED_FACE_8765_4321);
 
@@ -664,19 +669,25 @@ mod tests {
             "4k3/8/8/8/8/8/4P3/3RK2R w K - 0 1",
         ];
 
-        // 1. Direct root parity + symmetry
+        // 1. Direct root parity + symmetry on both bootstrap_v2 and embedded SHNN v2
+        let b0 = evaluate_board_full_v2(&Board::startpos(), boot_w2);
+        let b1 = evaluate_board_full_v2(
+            &Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1").unwrap(),
+            boot_w2,
+        );
+        assert_eq!(b0, b1, "SHNN v2 bootstrap startpos must be STM-symmetric");
         let s0 = evaluate_board_full_v2(&Board::startpos(), w2);
         let s1 = evaluate_board_full_v2(
             &Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1").unwrap(),
             w2,
         );
-        assert_eq!(s0, s1, "SHNN v2 startpos must be STM-symmetric");
+        assert_eq!(s0, s1, "SHNN v2 embedded startpos must be STM-symmetric");
 
         // 2. 250 random games stressing king-bucket & mirror crossings, castling, EP, promo, null-moves, lazy skip
         for game_idx in 0..250 {
             let start_fen = special_fens[game_idx % special_fens.len()];
             let mut board = Board::from_fen(start_fen).unwrap();
-            stack.reset_root(&board, w2);
+            stack.reset_root(&board, w2, net.net_id);
 
             for ply in 0..60usize {
                 if !board.in_check(board.side) && rng.next().is_multiple_of(4) {
@@ -728,5 +739,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shnn_v2_finny_cache_invalidates_cleanly_on_evalfile_hot_swap() {
+        crate::attacks::init_attacks();
+        let bytes_a = build_bootstrap_v2_bytes();
+        let mut bytes_b = bytes_a.clone();
+        // Perturb feature weights and biases across buckets to force distinct outputs
+        let fw_start = HEADER_SIZE;
+        let fw_bytes = V2_INPUT_FEATURES * V2_HL * 2;
+        for off in (fw_start..fw_start + fw_bytes).step_by(382) {
+            let cur = i16::from_le_bytes([bytes_b[off], bytes_b[off + 1]]);
+            let perturbed = cur.wrapping_add(37).clamp(-12_000, 12_000);
+            bytes_b[off..off + 2].copy_from_slice(&perturbed.to_le_bytes());
+        }
+        let fb_start = fw_start + fw_bytes;
+        for idx in 0..V2_HL {
+            let off = fb_start + idx * 2;
+            let cur = i16::from_le_bytes([bytes_b[off], bytes_b[off + 1]]);
+            let perturbed = cur.wrapping_add(((idx % 13) as i16) - 6);
+            bytes_b[off..off + 2].copy_from_slice(&perturbed.to_le_bytes());
+        }
+
+        let net_a = NnueNetwork::from_bytes(&bytes_a).expect("net_a valid");
+        let net_b = NnueNetwork::from_bytes(&bytes_b).expect("net_b valid");
+        assert_ne!(net_a.net_id, net_b.net_id);
+
+        let fens = [
+            Board::START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "4k3/8/8/8/8/8/4P3/3RK2R w K - 0 1",
+        ];
+
+        let mut state = NnueState::new();
+        // 1. Warm Finny slots with net_a across king-bucket / mirror transitions
+        for fen in fens {
+            let mut board = Board::from_fen(fen).unwrap();
+            state.reset_root(&board, &net_a);
+            assert_eq!(
+                state.evaluate(0, &board, &net_a),
+                evaluate_board_full(&board, &net_a)
+            );
+            let moves = generate_legal_moves(&mut board);
+            for mv in moves.into_iter().take(6) {
+                let undo = board.make_move(mv).unwrap();
+                state.record_move(1, &board, mv, &undo);
+                assert_eq!(
+                    state.evaluate(1, &board, &net_a),
+                    evaluate_board_full(&board, &net_a)
+                );
+                board.unmake_move(mv, undo);
+            }
+        }
+
+        // 2. Hot-swap to net_b on the exact same `NnueState` and verify stale Finny entries refresh
+        let mut saw_diff = false;
+        for fen in fens {
+            let mut board = Board::from_fen(fen).unwrap();
+            let eval_a = evaluate_board_full(&board, &net_a);
+            let eval_b = evaluate_board_full(&board, &net_b);
+            if eval_a != eval_b {
+                saw_diff = true;
+            }
+            state.reset_root(&board, &net_b);
+            assert_eq!(
+                state.evaluate(0, &board, &net_b),
+                eval_b,
+                "stale Finny entry leaked after EvalFile hot-swap on root {fen}"
+            );
+            let moves = generate_legal_moves(&mut board);
+            for mv in moves.into_iter().take(8) {
+                let undo = board.make_move(mv).unwrap();
+                state.record_move(1, &board, mv, &undo);
+                assert_eq!(
+                    state.evaluate(1, &board, &net_b),
+                    evaluate_board_full(&board, &net_b),
+                    "stale Finny entry leaked after EvalFile hot-swap on move {} ({fen})",
+                    mv.to_uci()
+                );
+                board.unmake_move(mv, undo);
+            }
+        }
+        assert!(saw_diff, "net_a and net_b must differ on at least one FEN");
     }
 }

@@ -1,32 +1,49 @@
-name: Bug Report
-description: Report a bug, crash, illegal move, or UCI/Lichess issue in Shamata NNUE
-title: "[Bug]: "
+name: "Bug Report"
+description: "Report a crash, illegal move, UCI protocol issue, wrong eval, or Lichess bot problem."
 labels: ["bug"]
 body:
-  - type: textarea
-    id: summary
-    attributes:
-      label: What happened?
-      description: Clear description of the bug and what you expected to happen.
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
-      label: Shamata NNUE Version / Tag
-      placeholder: "e.g. v0.1.0-rc.1 (Windows x64 AVX2)"
+      label: "Shamata NNUE Version"
+      placeholder: "e.g. 0.2.2 or 0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: "Build / Platform"
+      options:
+        - "Windows x64 AVX2 (v3)"
+        - "Windows x64 Portable"
+        - "Linux x64"
+        - "Built from source (default / AVX2)"
+        - "Built from source (scalar-nnue)"
+        - "shamata_lichess (--features lichess)"
     validations:
       required: true
   - type: input
     id: gui
     attributes:
-      label: Chess GUI / Environment
-      placeholder: "e.g. Windows 11, En Croissant / Arena / fastchess / Lichess Bot"
+      label: "GUI or Tool"
+      placeholder: "e.g. Shamata Chess Studio v2.3.1, En Croissant, Cute Chess, fastchess, CLI"
   - type: textarea
     id: repro
     attributes:
-      label: Reproduction Steps / FEN / UCI Log
-      description: Paste the FEN, UCI options (`EvalFile`, `Threads`, `Hash`, `HumanMode`), and relevant output.
-      render: text
+      label: "Steps to Reproduce (include FEN or UCI commands if possible)"
+      placeholder: |
+        position fen ...
+        go movetime 1000
     validations:
       required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Expected vs. Actual Behavior"
+    validations:
+      required: true
+  - type: input
+    id: evalfile
+    attributes:
+      label: "EvalFile & Key Options (optional)"
+      placeholder: "e.g. <embedded>, Threads=4, Hash=64, HumanMode=true"

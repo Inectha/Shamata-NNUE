@@ -12,7 +12,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::board::Board;
 use crate::book::probe_book_move;
-use crate::human::{compute_objective_wdl, decide_human_move, HumanConfig, HumanDecision};
+use crate::human::{
+    compute_objective_wdl_with_material, decide_human_move, HumanConfig, HumanDecision,
+};
 use crate::movegen::perft;
 use crate::search::{
     run_parallel_search, PvLine, SearchLimits, SearchPool, SearchResult, MAX_DEPTH,
@@ -70,7 +72,9 @@ fn build_root_tb_search_result(tb_mv: Move, tb_score: i32) -> SearchResult {
         best_move: tb_mv,
         score: tb_score,
         depth: 1,
+        seldepth: 1,
         nodes: 1,
+        time_ms: 1,
         pv_lines: vec![PvLine {
             mv: tb_mv,
             score: tb_score,
@@ -313,6 +317,9 @@ pub fn run_uci_loop() {
                     match load_res {
                         Ok(net) => {
                             tt.clear();
+                            if let Ok(mut p) = pool.lock() {
+                                p.clear();
+                            }
                             println!(
                                 "info string Shamata NNUE loaded: {} ({})",
                                 net.name, options.eval_file
@@ -365,7 +372,10 @@ pub fn run_uci_loop() {
                                 let (w, d, l) = if tb_score == 0 {
                                     (0, 1000, 0)
                                 } else {
-                                    compute_objective_wdl(tb_score)
+                                    compute_objective_wdl_with_material(
+                                        tb_score,
+                                        board.wdl_material(),
+                                    )
                                 };
                                 format!(" wdl {w} {d} {l}")
                             } else {

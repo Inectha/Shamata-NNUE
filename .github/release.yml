@@ -1,0 +1,34 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - duplicate
+  categories:
+    - title: "NNUE & Evaluation"
+      labels:
+        - nnue
+        - evaluation
+    - title: "Search & Playing Strength"
+      labels:
+        - search
+        - performance
+        - simd
+    - title: "HumanGM, Sparring & SHAMATA_JSON"
+      labels:
+        - human-mode
+        - uci
+        - shamata-json
+    - title: "Lichess Bot"
+      labels:
+        - lichess-bot
+    - title: "Bug Fixes & Hardening"
+      labels:
+        - bug
+        - security
+    - title: "Documentation & Tooling"
+      labels:
+        - documentation
+        - ci
+    - title: "Other Changes"
+      labels:
+        - "*"

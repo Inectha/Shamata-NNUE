@@ -47,3 +47,7 @@ Dit playbook vertaalt bekende schaakengine- en `Shamata-NNUE`-bugs (`Docs/PM_LES
 ## 11. Lazy SMP `SearchPool` Concurrency (`stop` / `ucinewgame` / `Hash` Resize)
 - **Faalpatroon:** Snelle asynchrone `stop`-signalen, `pool.clear()`/`tt.clear()` (`ucinewgame`) en `TranspositionTable`-resizes kunnen bij race-conditions worker-deadlocks, vervuilde history/TT-state of illegale root-zetten veroorzaken.
 - **Jachtregel:** Draai periodiek een 4T `SearchPool`-stresstest die `stop`, `clear()` en `Hash`-resizes (`1 ↔ 64 MB`) afwisselt, gevolgd door een schone tactische search.
+
+## 12. `Board::from_fen` Koning- & Rank-Validatie bij `HalfKAv2-hm` (`v2+`)
+- **Faalpatroon:** Onder `SHNN` v2 roept `AccumulatorStackV2::reset_root` direct `KING_BUCKET_TABLE[king_sq ^ ...]` aan vóór `generate_legal_moves`; een ontbrekende koning geeft `0u64.trailing_zeros() == 64` en abort (`panic = "abort"`).
+- **Jachtregel:** Controleer in `Board::from_fen` altijd dat `rank == 0` én `pieces[0][King].count_ones() == 1 && pieces[1][King].count_ones() == 1` + regressietest met koningloze en dubbele-koning FENs.

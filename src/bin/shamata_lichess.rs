@@ -19,10 +19,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use shamata::attacks::init_attacks;
-use shamata::board::Board;
+use shamata::board::{Board, WDL_MATERIAL_DEFAULT};
 use shamata::book::probe_book_move;
 use shamata::eval::evaluate;
-use shamata::human::{compute_objective_wdl, HumanConfig, HumanDecision};
+use shamata::human::{compute_objective_wdl_with_material, HumanConfig, HumanDecision};
 use shamata::movegen::generate_legal_moves;
 use shamata::nnue::{active_network, load_network_from_path};
 use shamata::search::{SearchLimits, SearchPool, SearchResult, MAX_DEPTH};
@@ -77,6 +77,7 @@ pub struct BotConfig {
     pub allow_correspondence: bool,
     pub accept_rated: bool,
     pub accept_casual: bool,
+    pub accept_casual_bots: bool,
     pub accept_humans: bool,
     pub accept_bots: bool,
     pub max_challenger_rating: u32,
@@ -142,6 +143,7 @@ impl Default for BotConfig {
             allow_correspondence: false,
             accept_rated: true,
             accept_casual: true,
+            accept_casual_bots: true,
             accept_humans: true,
             accept_bots: true,
             max_challenger_rating: 0,
@@ -532,6 +534,14 @@ impl TimeControlInfo {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct GameClock {
+    #[serde(default)]
+    initial: u64,
+    #[serde(default)]
+    increment: u64,
+}
+
 #[derive(Debug, Deserialize)]
 struct GameStreamLine {
     #[serde(rename = "type")]
@@ -546,6 +556,10 @@ struct GameStreamLine {
     initial_fen: Option<String>,
     #[serde(default)]
     rated: Option<bool>,
+    #[serde(default)]
+    speed: Option<String>,
+    #[serde(default)]
+    clock: Option<GameClock>,
     #[serde(default)]
     state: Option<GameStatePayload>,
 
@@ -654,6 +668,9 @@ pub fn evaluate_challenge(
         return Err("casual");
     }
     if !ch.rated && !cfg.accept_casual {
+        return Err("rated");
+    }
+    if !ch.rated && challenger_is_bot && !cfg.accept_casual_bots {
         return Err("rated");
     }
     if cfg.max_challenger_rating > 0
@@ -983,7 +1000,15 @@ impl LichessClient {
     }
 
     fn accept_challenge(&self, challenge_id: &str) -> Result<(), String> {
-        self.post_empty(&format!("/api/challenge/{challenge_id}/accept"))
+        let path = format!("/api/challenge/{challenge_id}/accept");
+        match self.post_empty(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.contains("HTTP 429") => {
+                thread::sleep(Duration::from_millis(1500));
+                self.post_empty(&path)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn cancel_challenge(&self, challenge_id: &str) -> Result<(), String> {
@@ -1075,18 +1100,33 @@ impl LichessClient {
 
     fn send_move(&self, game_id: &str, uci_move: &str) -> Result<(), String> {
         let path = format!("/api/bot/game/{game_id}/move/{uci_move}");
-        match self.post_empty(&path) {
-            Ok(()) => Ok(()),
-            Err(first_err) => {
-                // Retry once after brief pause on transient network or 5xx glitch
-                if !first_err.contains("HTTP 400") {
-                    thread::sleep(Duration::from_millis(120));
-                    self.post_empty(&path)
-                } else {
-                    Err(first_err)
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            match self.post_empty(&path) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    if err.contains("HTTP 400") {
+                        return Err(err);
+                    }
+                    let delay_ms = if err.contains("HTTP 429") {
+                        if attempt == 0 {
+                            250
+                        } else {
+                            500
+                        }
+                    } else if attempt == 0 {
+                        120
+                    } else {
+                        return Err(err);
+                    };
+                    last_err = err;
+                    if attempt < 2 {
+                        thread::sleep(Duration::from_millis(delay_ms));
+                    }
                 }
             }
         }
+        Err(last_err)
     }
 
     fn send_chat(&self, game_id: &str, room: &str, text: &str) {
@@ -1399,6 +1439,7 @@ fn log_move_telemetry(
     ponder_next: Option<Move>,
     our_time_ms: u64,
     opp_time_ms: u64,
+    prev_eval_cp: Option<i32>,
     telemetry: &MoveTelemetry,
 ) {
     let side_str = if our_color == Color::White {
@@ -1446,7 +1487,9 @@ fn log_move_telemetry(
             let (w, d, l) = if *score_cp == 0 {
                 (0, 1000, 0)
             } else {
-                compute_objective_wdl(*score_cp)
+                let wdl_mat =
+                    Board::from_fen(fen).map_or(WDL_MATERIAL_DEFAULT, |b| b.wdl_material());
+                compute_objective_wdl_with_material(*score_cp, wdl_mat)
             };
             let line = format!(
                 "  [Move {fullmove} {side_str} | {mv_uci}] src=Local-TB({pieces}p) | eval={score_cp:+} cp WDL={}/{}/{}% | {clock_str}",
@@ -1527,9 +1570,14 @@ fn log_move_telemetry(
                 })
                 .unwrap_or(result.score);
 
-            let (ow, od, ol) = decision
-                .as_ref()
-                .map_or_else(|| compute_objective_wdl(eval_cp), |d| d.obj_wdl);
+            let (ow, od, ol) = decision.as_ref().map_or_else(
+                || {
+                    let wdl_mat =
+                        Board::from_fen(fen).map_or(WDL_MATERIAL_DEFAULT, |b| b.wdl_material());
+                    compute_objective_wdl_with_material(eval_cp, wdl_mat)
+                },
+                |d| d.obj_wdl,
+            );
 
             let human_summary = if let Some(ref dec) = decision {
                 let (hw, hd, hl) = dec.human_wdl;
@@ -1584,6 +1632,21 @@ fn log_move_telemetry(
             );
             println!("{line}");
             append_engine_log(cfg, &line);
+            let total_ms = think_ms.saturating_add(if *ponder_hit { *ponder_ms } else { 0 });
+            let nps = result.nodes.saturating_mul(1000) / total_ms.max(1);
+            let eval_delta_cp = prev_eval_cp.map(|p| eval_cp - p);
+            let pv_str: String = result
+                .pv_lines
+                .first()
+                .map(|pl| {
+                    pl.pv
+                        .iter()
+                        .take(8)
+                        .map(|m| m.to_uci())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
             append_telemetry_jsonl(
                 cfg,
                 &json!({
@@ -1602,8 +1665,13 @@ fn log_move_telemetry(
                     "think_ms": think_ms,
                     "depth": result.depth,
                     "nodes": result.nodes,
+                    "nps": nps,
+                    "move_budget_ms": result.move_budget_ms,
+                    "tb_hit": result.tb_hit,
                     "eval_cp": eval_cp,
+                    "eval_delta_cp": eval_delta_cp,
                     "obj_cp": result.score,
+                    "pv": pv_str,
                     "effective_tp": effective_tp,
                     "our_time_ms": our_time_ms,
                     "opp_time_ms": opp_time_ms,
@@ -1663,6 +1731,7 @@ fn run_game_session(
     game_id: String,
     bot_id: String,
     base_cfg: BotConfig,
+    eval_net_name: String,
     client: Arc<LichessClient>,
     tt: Arc<TranspositionTable>,
     pool: Arc<Mutex<SearchPool>>,
@@ -1684,6 +1753,8 @@ fn run_game_session(
     let mut our_color = Color::White;
     let mut initial_fen = "startpos".to_string();
     let mut greeted = false;
+    let mut logged_game_start = false;
+    let mut last_ply_count: usize = 0;
     let mut moved_for_ply: Option<usize> = None;
     let mut handled_draw_ply: Option<usize> = None;
     let mut last_our_eval_cp: Option<i32> = None;
@@ -1817,37 +1888,64 @@ fn run_game_session(
                     } else {
                         "Casual"
                     };
-                    let header_line = format!(
-                        "[GAME {game_id}] {rated_label} | White: {} vs Black: {} | Playing as {:?} | Mode: {mode_label}",
-                        parsed.white.display_name(),
-                        parsed.black.display_name(),
-                        our_color
-                    );
-                    println!("{header_line}");
-                    append_engine_log(
-                        &cfg,
-                        &format!(
-                            "\n================================================================================\n{header_line}"
-                        ),
-                    );
-                    append_telemetry_jsonl(
-                        &cfg,
-                        &json!({
-                            "event": "game_start",
-                            "ts_unix": unix_ts_secs(),
-                            "version": BOT_VERSION,
-                            "game_id": game_id,
-                            "rated": parsed.rated.unwrap_or(false),
-                            "white": parsed.white.display_name(),
-                            "black": parsed.black.display_name(),
-                            "our_color": format!("{our_color:?}"),
-                            "opponent_is_bot": opponent_is_bot,
-                            "human_mode": cfg.human_mode,
-                            "style": cfg.style,
-                            "threads": cfg.threads,
-                            "hash_mb": cfg.hash_mb,
-                        }),
-                    );
+                    let speed_str = parsed.speed.as_deref().unwrap_or("unknown");
+                    let (clock_initial_ms, clock_inc_ms, tc_str) =
+                        if let Some(ref clk) = parsed.clock {
+                            let inc_sec = clk.increment / 1000;
+                            let init_sec = clk.initial / 1000;
+                            let tc = if init_sec.is_multiple_of(60) {
+                                format!("{}+{inc_sec}", init_sec / 60)
+                            } else {
+                                format!("{init_sec}+{inc_sec}")
+                            };
+                            (Some(clk.initial), Some(clk.increment), tc)
+                        } else {
+                            (None, None, "unknown".to_string())
+                        };
+                    if !logged_game_start {
+                        logged_game_start = true;
+                        let header_line = format!(
+                            "[GAME {game_id}] {rated_label} | {tc_str} ({speed_str}) | White: {} vs Black: {} | Playing as {:?} | Mode: {mode_label} | Net: {eval_net_name}",
+                            parsed.white.display_name(),
+                            parsed.black.display_name(),
+                            our_color
+                        );
+                        println!("{header_line}");
+                        append_engine_log(
+                            &cfg,
+                            &format!(
+                                "\n================================================================================\n{header_line}"
+                            ),
+                        );
+                        append_telemetry_jsonl(
+                            &cfg,
+                            &json!({
+                                "event": "game_start",
+                                "ts_unix": unix_ts_secs(),
+                                "version": BOT_VERSION,
+                                "game_id": game_id,
+                                "rated": parsed.rated.unwrap_or(false),
+                                "white": parsed.white.display_name(),
+                                "black": parsed.black.display_name(),
+                                "our_color": format!("{our_color:?}"),
+                                "opponent_is_bot": opponent_is_bot,
+                                "human_mode": cfg.human_mode,
+                                "style": cfg.style,
+                                "threads": cfg.threads,
+                                "hash_mb": cfg.hash_mb,
+                                "eval_net": eval_net_name,
+                                "eval_file": cfg.eval_file,
+                                "speed": speed_str,
+                                "clock_initial_ms": clock_initial_ms,
+                                "clock_inc_ms": clock_inc_ms,
+                                "tc": tc_str,
+                                "move_overhead_ms": cfg.move_overhead_ms,
+                                "ponder": cfg.ponder,
+                                "book_file": cfg.book_file,
+                                "book_best_only": cfg.book_best_only,
+                            }),
+                        );
+                    }
 
                     if cfg.greeting && !greeted && !cfg.greeting_message.trim().is_empty() {
                         let msg = cfg
@@ -1892,6 +1990,9 @@ fn run_game_session(
                 );
                 println!("{fin_line}");
                 append_engine_log(&cfg, &fin_line);
+                if !state_payload.moves.trim().is_empty() {
+                    last_ply_count = state_payload.moves.split_whitespace().count();
+                }
                 append_telemetry_jsonl(
                     &cfg,
                     &json!({
@@ -1900,6 +2001,8 @@ fn run_game_session(
                         "game_id": game_id,
                         "status": state_payload.status,
                         "winner": state_payload.winner,
+                        "our_color": format!("{our_color:?}"),
+                        "plies": last_ply_count,
                     }),
                 );
                 break 'stream_loop;
@@ -1913,6 +2016,7 @@ fn run_game_session(
                     break 'stream_loop;
                 }
             };
+            last_ply_count = ply_count;
 
             let is_our_turn = board.side == our_color;
 
@@ -2075,7 +2179,9 @@ fn run_game_session(
                         best_move: forced_mv,
                         score: ev,
                         depth: 1,
+                        seldepth: 1,
                         nodes: 1,
+                        time_ms: 0,
                         pv_lines: Vec::new(),
                         shallow_scores: Vec::new(),
                         root_nodes: vec![(forced_mv, 1)],
@@ -2222,6 +2328,7 @@ fn run_game_session(
                     }
                 };
 
+            let prev_eval_cp = last_our_eval_cp;
             last_our_eval_cp = Some(our_eval_cp);
 
             // 3. GM Etiquette: Draw offer evaluation on our turn (>= move 20 & eval <= 0 cp)
@@ -2279,6 +2386,7 @@ fn run_game_session(
                 ponder_next,
                 our_time_ms,
                 opp_time_ms,
+                prev_eval_cp,
                 &telemetry,
             );
 
@@ -2776,6 +2884,7 @@ fn main() {
                     let gid = game_id;
                     let bid = bot_id.clone();
                     let cfg_clone = cfg.clone();
+                    let eval_net_clone = nnue_net.name.clone();
                     let client_clone = client.clone();
                     let tt_clone = tt.clone();
                     let pool_clone = pool.clone();
@@ -2787,6 +2896,7 @@ fn main() {
                             gid,
                             bid,
                             cfg_clone,
+                            eval_net_clone,
                             client_clone,
                             tt_clone,
                             pool_clone,
@@ -3693,5 +3803,66 @@ mod tests {
         )
         .unwrap();
         assert!(select_cloud_tb_move(&mut board, &all_repeat_payload).is_none());
+    }
+
+    #[test]
+    fn game_full_deserializes_clock_and_speed_and_filters_casual_bots() {
+        let payload = r#"{
+            "type": "gameFull",
+            "id": "abc12345",
+            "rated": true,
+            "speed": "blitz",
+            "clock": { "initial": 180000, "increment": 2000 },
+            "white": { "id": "shamatabot", "name": "ShamataBot", "title": "BOT", "rating": 2490 },
+            "black": { "id": "oppbot", "name": "OppBot", "title": "BOT", "rating": 2500 },
+            "state": { "type": "gameState", "moves": "", "wtime": 180000, "btime": 180000, "winc": 2000, "binc": 2000, "status": "started" }
+        }"#;
+        let parsed: GameStreamLine = serde_json::from_str(payload).expect("gameFull must parse");
+        assert_eq!(parsed.speed.as_deref(), Some("blitz"));
+        let clk = parsed.clock.expect("clock present");
+        assert_eq!(clk.initial, 180_000);
+        assert_eq!(clk.increment, 2_000);
+
+        let cfg = BotConfig {
+            accept_casual: true,
+            accept_casual_bots: false,
+            min_initial_sec: 180,
+            min_estimated_sec: 180,
+            ..BotConfig::default()
+        };
+        let make_ch = |is_bot: bool, rated: bool, initial: u64, inc: u64| ChallengeInfo {
+            id: "c1".to_string(),
+            rated,
+            speed: "blitz".to_string(),
+            variant: VariantInfo {
+                key: "standard".to_string(),
+            },
+            time_control: TimeControlInfo {
+                tc_type: "clock".to_string(),
+                limit: Some(initial),
+                increment: Some(inc),
+                show: None,
+            },
+            challenger: PlayerSummary {
+                id: Some("u1".to_string()),
+                name: Some("U1".to_string()),
+                title: is_bot.then(|| "BOT".to_string()),
+                rating: Some(2400),
+            },
+            dest_user: Some(PlayerSummary {
+                id: Some("shamatabot".to_string()),
+                name: Some("ShamataBot".to_string()),
+                title: Some("BOT".to_string()),
+                rating: Some(2490),
+            }),
+            decline_reason_key: None,
+            decline_reason: None,
+        };
+
+        // Casual BOT declined, rated BOT accepted, casual human accepted, 1+0 bullet declined
+        assert!(evaluate_challenge(&cfg, &make_ch(true, false, 180, 2), false).is_err());
+        assert!(evaluate_challenge(&cfg, &make_ch(true, true, 180, 2), false).is_ok());
+        assert!(evaluate_challenge(&cfg, &make_ch(false, false, 180, 2), false).is_ok());
+        assert!(evaluate_challenge(&cfg, &make_ch(true, true, 60, 0), false).is_err());
     }
 }

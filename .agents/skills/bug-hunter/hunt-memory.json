@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-20T04:12:00+01:00",
+  "lastUpdated": "2026-12-27T23:30:00+01:00",
   "depthScale": {
     "L0": "Niet exploratief getest",
     "L1": "Basisflow / bestaande unit tests",
@@ -9,50 +9,51 @@
   },
   "domains": {
     "01-movegen-and-board": {
-      "depth": "L2",
-      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-27T23:30:00+01:00",
       "files": ["src/board.rs", "src/movegen.rs", "src/attacks.rs", "src/zobrist.rs"],
       "nextLeads": [
         "Optioneel L3 cross-check perft(5) en random-game Zobrist + polyglot_hash + phase pariteit over 1000+ zetten"
       ],
-      "lastSummary": "L2 campagne (2026-12-20): en-passant horizontale/diagonale pins & EP-schaakopheffing, Zobrist + polyglot_hash pariteit over make/unmake + make_null_move/unmake_null_move, 50-zetregel (halfmove reset/restore), 2-fold vs 3-fold repetition en slag-onderpromotie met schaak geverifieerd in src/board.rs"
+      "lastSummary": "v0.3.0 L3 fix (2026-12-27): P1 live crash op koningloze/ongeldige FEN onder SHNN v2 opgelost (Board::from_fen eist nu rank == 0 en exact 1 koning per kleur) + regressietest; Board::wdl_material() (17..=78) geverifieerd"
     },
     "02-nnue-v1-v2-simd": {
       "depth": "L3",
-      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "lastHuntedAt": "2026-12-27T23:30:00+01:00",
       "files": ["src/nnue/mod.rs", "src/nnue/network.rs", "src/nnue/accumulator.rs", "src/nnue/simd.rs", "src/nnue/v2.rs"],
       "nextLeads": [
-        "V1/V2 scalar vs AVX2 en Finny pariteit geverifieerd; periodiek herdraaien bij SIMD-wijzigingen"
+        "Optioneel P2: NnueError::Display versie-specifieke foutteksten voor v2-headers"
       ],
-      "lastSummary": "L3 pariteitscampagne (2026-12-19): cargo test --features scalar-nnue (61/61) en AVX2 cargo test (61/61) groen; bench 9 1 exact 2,418,143 nodes pariteit (AVX2 2.086M vs scalar 1.612M NPS); P1 V1-alloc & P2 from_bytes_v2 guard opgelost"
+      "lastSummary": "v0.3.0 L3 campagne (2026-12-27): SHNN v2 embedded gen13_v2.nnue (gen13-v2-58m, 14,181,968 B, 64B aligned, [L04] overflow proof OK); finny_net_id hot-swap invalidatie (v2->v1->v2, corrupt Cargo.toml, gen10_hka8) en pool.clear() op EvalFile-wissel PASS; AVX2 vs scalar-nnue bit-identiek 1,966,376 nodes"
     },
     "03-search-and-tt": {
-      "depth": "L2",
-      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-27T23:30:00+01:00",
       "files": ["src/search.rs", "src/tt.rs", "src/see.rs"],
       "nextLeads": [
-        "Audit Node-TM (4e actief; Wave-3 4a..4d gerevert) determinisme bij tijdnood en L3 multi-thread node-consistentie"
+        "P2 follow-up: behoud seldepth van laatst voltooide iteratie bij vroege abort en pas damp_rule50 toe op static_ev in qsearch_eval_and_static",
+        "P2 follow-up: sluit live_broadcast probetijd uit van SearchResult.time_ms"
       ],
-      "lastSummary": "L2 campagne (2026-12-20): stale Wave-3 note opgeschoond (4a..4d gerevert, 4e Node-TM actief); Lazy SMP 4T snelle stop / ucinewgame (pool.clear + tt.clear) / Hash resize (1<->64 MB) stresstest in src/search.rs zonder panics of hangende threads; bench 9 1 exact 2,418,143 nodes"
+      "lastSummary": "v0.3.0 L3 campagne (2026-12-27): damp_rule50 (halfmove>=24, max 25%, |eval|<20_000, nul overflow), TT duplicate-write skip, qsearch draw/evasion cap en pvs in_check/double_ext caps PASS; exact 1,966,376 nodes"
     },
     "04-uci-and-shamata-json": {
-      "depth": "L2",
-      "lastHuntedAt": "2026-12-19T15:50:00+01:00",
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-27T23:30:00+01:00",
       "files": ["src/uci.rs", "src/main.rs"],
       "nextLeads": [
-        "Test MultiPV 5 op stellingen met 1-2 legale zetten en mat/pat-posities",
-        "Test go nodes 1, go movetime 1, dubbele stop, ongeldige FEN en ontbrekend EvalFile/BookFile"
+        "P2 follow-up: root Syzygy tb_score==0 ook in SHAMATA_JSON.obj_wdl op [0,1000,0] zetten",
+        "Cross-repo sync in ../Shamata: parseShamataStudioJson uitbreiden met seldepth/nps/time_ms/tension_cp en oude nets/*.nnue verwijderen"
       ],
-      "lastSummary": "L2 live UCI + SHAMATA_JSON 2.0 campagne (2026-12-19): BroadcastJson=true + HumanMode=true go depth 5 levert geldige SHAMATA_JSON 2.0 (eval_net=gen11-c768-20m, tb_hit, headline, 3 candidates); alle UCI/JSON unit tests groen"
+      "lastSummary": "v0.3.0 L3 live SHAMATA_JSON 2.0 campagne (2026-12-27): ConvertFrom-Json PASS op startpos, middenspel, eindspel, MultiPV 5/2 zetten, mat/pat, go nodes 1, go movetime 1, ponder/ponderhit; escape_json_str gehard voor control chars en pool.clear() toegevoegd bij EvalFile hot-swap"
     },
     "05-human-and-wdl": {
-      "depth": "L2",
-      "lastHuntedAt": "2026-12-20T04:05:00+01:00",
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-27T23:30:00+01:00",
       "files": ["src/human.rs", "src/eval.rs"],
       "nextLeads": [
-        "Optioneel L3 stress-check met BroadcastJson=true over alle Style x SparringFocus combinaties bij diepe MultiPV>=3 lijnen"
+        "0.4.0: Eval-Jitter (root-only), DiscoveryDepth en threat-probe met contracttests"
       ],
-      "lastSummary": "M6 L2 campagne (2026-12-20): [L09] ObjWDL (a=262.0, b=199.0) + HumanWDL (262.0/210.0-anker, clamp 35..265 / 185..380) gekalibreerd op 71.540 depth>=9 gen11_c768-posities (58.089 ply<140 RMSE=0.0344); [L14] HumanGM blitz-herstel (<200ms MultiPV=1, <750ms MultiPV=2, <8-ply Balanced guard, 2k blitz probe) gevalideerd in fastchess 5+0.05 (400g: +10.43 +/- 23.73 Elo, LOS 80.60%); unit/regressietests voor WDL-som==1000, monotoniciteit, +/-MATE_THRESHOLD, UCI_Elo 800..3000 & Objective zero-extra-probe invariant toegevoegd en groen"
+      "lastSummary": "v0.3.0 L3 campagne (2026-12-27): materiaal-afhankelijke poly3(m) ObjWDL/HumanWDL (67,902 depth=9 samples, Val NLL 0.8619->0.8131, RMSE -19.3%), exacte som==1000, antisymmetrie, monotoniciteit, human_draw<=obj_draw over 17..=78 en 400g HumanGM blitz-validatie (-13.03 +/- 26.46 Elo) PASS"
     },
     "06-book-and-syzygy": {
       "depth": "L2",
@@ -73,13 +74,14 @@
       "lastSummary": "L2 pijplijn + P2-fix (2026-12-20): src/bin/datagen.rs:459-462 P2 opgelost met begrensde sample_playable_start_board retry/fallback loop + regressietest voor terminale openingsposities; alle unit tests groen"
     },
     "08-lichess-bot-and-exporter": {
-      "depth": "L2",
-      "lastHuntedAt": "2026-12-20T04:12:00+01:00",
+      "depth": "L3",
+      "lastHuntedAt": "2026-12-27T23:30:00+01:00",
       "files": ["src/bin/shamata_lichess.rs", "src/bin/export_lichess.rs"],
       "nextLeads": [
-        "Optioneel L3 mock-server HTTP/NDJSON reconnect- en heartbeat-timeout stresstest voor LichessClient"
+        "P2 follow-up: fetch_online_bots HTTP 429 rate_limit_until (120s) + tc_str s-suffix voor niet-veelvouden van 60s",
+        "0.4.0: adapt_elo_to_human casual-sparring mock-NDJSON stresstest"
       ],
-      "lastSummary": "L2 campagne (2026-12-20): export_lichess.rs lege/corrupte JSONL-regels, ongesloten escapes, ontbrekende opponent_is_bot & BOT-filter randgevallen + shamata_lichess BotConfig::sanitize, ontbrekende expliciete config & cloud-TB all-repeat fallback geverifieerd (--features lichess)"
+      "lastSummary": "v0.3.0 L3 campagne (2026-12-27): Board::from_fen(fen) materiaal-WDL calls, reconnect-dedup, HTTP 429-backoff en eval_file=<embedded> geverifieerd"
     }
   }
 }

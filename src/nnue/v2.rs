@@ -308,6 +308,7 @@ struct AlignedFinnyV2([[FinnyEntry; V2_KING_BUCKETS * 2]; 2]);
 pub struct AccumulatorStackV2 {
     entries: Box<AlignedEntriesV2>,
     finny: Box<AlignedFinnyV2>,
+    finny_net_id: u64,
 }
 
 impl Default for AccumulatorStackV2 {
@@ -339,12 +340,25 @@ impl AccumulatorStackV2 {
             e.dirty = [DirtyPerspV2::None; 2];
             e.computed = [false; 2];
         }
-        Self { entries, finny }
+        Self {
+            entries,
+            finny,
+            finny_net_id: 0,
+        }
     }
 
     /// Initializes ply 0 using the Finny-table cache for both perspectives.
+    /// Invalidates all `48` Finny slots if `net_id` changed (e.g. live `EvalFile` hot-swap).
     #[inline]
-    pub fn reset_root(&mut self, board: &Board, weights: &NnueWeightsV2) {
+    pub fn reset_root(&mut self, board: &Board, weights: &NnueWeightsV2, net_id: u64) {
+        if self.finny_net_id != net_id {
+            self.finny_net_id = net_id;
+            for persp_entries in self.finny.0.iter_mut() {
+                for entry in persp_entries.iter_mut() {
+                    entry.initialized = false;
+                }
+            }
+        }
         let root = &mut self.entries.0[0];
         for (p_idx, persp) in [Color::White, Color::Black].into_iter().enumerate() {
             let (bucket, mirror) = king_bucket_and_mirror(persp, king_sq(board, persp));

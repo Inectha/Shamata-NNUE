@@ -3,6 +3,40 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [0.3.0] - 2026-12-27
+
+### `SHNN` v2 (`gen13_v2.nnue`), Wave 4 `damp_rule50`, Material-Dependent WDL & `SHAMATA_JSON 2.0`
+- **Embedded `SHNN` v2 Default Network (`nets/gen13_v2.nnue`):** Upgraded compile-time `<embedded>` network to `"gen13-v2-58m"` (`HalfKAv2-hm`, `12` horizontally mirrored king-buckets, `HL = 768`, `8` output-buckets, lazy Finny-tables, `14,181,968` B, 64-byte aligned).
+  - Trained on **`58,367,908` pure RL positions** (`gen11_s1..s4` `20.28M` @ `10k` + `gen13_s1..s3` `38.09M` @ `20k` with high-`halfmove` preservation) using decoupled `out_delta` (`wd=0.01`), sparse `ft_delta` (`wd=1.0, lr_scale=0.25, eps=2e-5`), and `wdl_lambda=0.00` (**`val_loss = 0.001508` < `0.00155`**, zero overfit over 8 cosine epochs).
+  - Standalone `fastchess` promotion gate vs `0.2.2-base` (`gen11_c768`, `600` games @ `2+0.02`, `4C`, no `EvalFile`): **`+36.03 ± 23.75 Elo`** (`+255 =152 -193`, `55.17%`, **`LOS 99.86%`**).
+  - Standalone GA verification matches: **`0.3.0` vs `0.20.0` (HCE)** `200g @ 2+0.02`: **`+126.97 ± 41.89 Elo`** (`67.50%`, `LOS 100.00%`); **Lazy SMP `4T vs 1T`** `40g @ 3+0.03`: **`+240.82 ± 111.15 Elo`** (`80.00%`, `LOS 100.00%`); **`0.3.0` vs `0.2.1`** clean `2C` `5+0.05` (`200g`, `Hash=32`): **`+27.85 ± 36.64 Elo`** (`54.00%`, `LOS 93.35%`) & `2+0.02` (`800g` pooled `2C`): **`+14.77 Elo`** (`LOS ~94.4%`).
+  - `bench 9 1`: **`1,966,376` nodes** in `1,126 ms` (**`1,746,337 nps`**, `-19.9%` nodes vs `gen11_c768`), bit-identical between AVX2 (`1.26×`) and `scalar-nnue` (`1,387,703 nps`).
+  - Tracked in Git allowlist (`!nets/gen13_v2.nnue` in `.gitignore`) so CI builds remain self-contained.
+- **`P1` Finny `net_id`-Invalidation (`src/nnue/{network,v2,mod}.rs`):** Added monotonic `AtomicU64` `net_id` on `NnueNetwork` and 48-slot `finny_net_id` invalidation in `AccumulatorStackV2::reset_root` plus `pool.clear()` on `EvalFile` hot-swap (`src/uci.rs`).
+- **`P1` FEN King- & Rank-Validation (`src/board.rs`):** Rejected missing/duplicate kings and malformed rank counts in `Board::from_fen` before `SHNN` v2 `KING_BUCKET_TABLE` indexing, with regression test.
+- **Search Wave 4 (`src/search.rs`, `5,000` SPRT games vs `0.3.0-v2-base`):**
+  - Kept **`W4.4 damp_rule50`** (`halfmove >= 24`, max `25%` damping at `halfmove == 100`, `|eval| < 20_000`): **`+10.08 ± 16.44 Elo`** (`+360 =309 -331`, `51.45%`, **`LOS 88.55%`**, `LLR +0.68`, exact `1,966,376` nodes `0%` bloat).
+  - Reverted `W4.1a RfpScale92` (`-3.82`), `W4.5 QuietSeePruning` (`-4.17`), `W4.2 tt_pv v2` (`+1.39`), and `W4.3 prev_move_corr` (`+0.35`).
+- **Material-Dependent `ObjWDL` & `HumanWDL` (`src/board.rs`, `src/human.rs`, `src/search.rs`, `src/uci.rs`, `src/bin/shamata_lichess.rs`):**
+  - Added `Board::wdl_material()` (`17..=78`) and calibrated smooth `poly3(m)` parameters (`PA`, `PB`) on `67,902` `ply < 140, |cp| <= 1200` samples from `700` `depth=9` `gen13_v2` self-play games (`Val NLL: 0.861899 -> 0.813110`, `Binned-RMSE: 0.0695 -> 0.0561`, `-19.3%`).
+  - `HumanGM` (`Balanced`) vs `Objective` blitz validation (`400` games @ `5+0.05`, `4C`): **`-13.03 ± 26.46 Elo`** (`+119 =147 -134`, `48.12%`, zero strength collapse).
+- **Additive `SHAMATA_JSON 2.0` Expansion (`src/search.rs`, `src/human.rs`):** Added `seldepth`, `nps`, `time_ms` (top-level) and `tension_cp` (in `candidates[]`) strictly additively with hardened `escape_json_str` control-char escaping and full backwards-compatibility tests.
+- **Bundled `0.2.2` Enhancements:** Includes the previously local-only `src/tt.rs` duplicate-write skip, `qsearch` draw/evasion cap, `pvs` `in_check`/`double_ext` cap, `shamata_lichess` telemetry/filters/`HTTP 429` backoff, and `364`-FEN `data/hard_lichess.epd`.
+
+## [0.2.2] - 2026-12-26
+
+### Lichess Grill Hardening, 10T TT-Perf & Rich Telemetry
+- **Zero-Behavior-Change TT Duplicate-Write Skip (`src/tt.rs`):** Skip both atomic stores in `TranspositionTable::store()` when `old_key == key && matched_old_data == new_data` to eliminate redundant MESI RFO cache-line ping-pong across Lazy SMP threads (exact `2,418,143` nodes on `bench 9 1`; idle `10T` probes: `bench 11 10` `9.93M -> 9.97M nps`, `K1W80oFk_m89` `15.32M -> 15.80M nps`, `o6kygfg8_m83` `14.77M -> 14.81M nps`). Added `duplicate_store_preserves_exact_entry` unit test.
+- **`qsearch` Draw-Check & Check-Evasion Cap (`src/search.rs`):** Added `halfmove >= 100 || is_search_repetition(ply) || is_insufficient_material()` draw checks inside `qsearch` and capped unbounded `in_check` evasions at `qply >= 8`. Added `qsearch_caps_check_evasions_on_multi_queen_endgame` regression test.
+  - Validated via `fastchess` (`2+0.02`, `Hash=16`, `1T`, `openings.epd`, `400` games) vs `0.2.1`: **`+6.95 ± 24.23 Elo`** (`+134 =140 -126`, `51.00%`, `LOS 71.34%`).
+- **`pvs` Check- & Double-Singular Extension Cap (`src/search.rs`):** Guarded `in_check` extensions with `ply < (root_depth * 2).max(12)` and capped double singular extensions per path at `double_ext < 6`. Eliminated multi-queen `seldepth 63` collapse (`IODSb5R3 m61 10T`: `d=7 -> d=12`, `seldepth 63 -> 50`; `m60 1T`: `d=8 -> d=11`, `seldepth 63 -> 38`).
+  - Validated via `fastchess` (`2+0.02`, `Hash=16`, `1T`, `openings.epd`, `400` games) vs `0.2.2-qs`: **`+5.21 ± 24.94 Elo`** (`+129 =148 -123`, `50.75%`, `LOS 65.92%`).
+- **Lichess Bot Telemetry, Filters & `HTTP 429` Hardening (`src/bin/shamata_lichess.rs`, `lichess.toml`):**
+  - Deserialized `clock` (`initial`/`increment`) and `speed` from `gameFull`; passed `eval_net_name` into `run_game_session`; enriched `game_start` (with reconnect dedup), `move` (`nps`, `move_budget_ms`, `tb_hit`, `eval_delta_cp`, 8-move `pv`), and `game_end` (`our_color`, `plies`).
+  - Added `accept_casual_bots` (`false` in `lichess.toml`) and raised `min_initial_sec` / `min_estimated_sec` to `180` to block `1+0` bullet and unrated BOT mismatches while keeping human casual sparring open.
+  - Added short `HTTP 429` backoff retries on `send_move` (`250ms`/`500ms`) and `accept_challenge` (`1500ms`), plus unit test `game_full_deserializes_clock_and_speed_and_filters_casual_bots`.
+- **Hard-Position Regression Suite (`data/hard_lichess.epd`):** Re-exported `357` hard positions from `40` live Lichess games (`0` parse errors) and appended `7` missed-win / multi-queen collapse positions (`364` total).
+
 ## [0.2.1] - 2026-12-20
 
 ### WDL Calibration, `HumanGM` Blitz Recovery & Reliability

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::bitboard::{file_of, rank_of};
-use crate::board::Board;
+use crate::board::{Board, WDL_MATERIAL_DEFAULT, WDL_MATERIAL_MAX, WDL_MATERIAL_MIN};
 use crate::nnue::{active_network, NnueNetwork};
 use crate::search::{SearchLimits, SearchMemory, SearchResult, Searcher};
 use crate::tt::{TranspositionTable, MATE_SCORE, MATE_THRESHOLD};
@@ -108,16 +108,30 @@ impl HumanConfig {
     }
 }
 
-/// Computes standard UCI objective Win / Draw / Loss probabilities (permille, summing to 1000).
-pub fn compute_objective_wdl(cp: i32) -> (u16, u16, u16) {
+/// Material-dependent logistic WDL parameters `(a(m), b(m))` calibrated on `67,902`
+/// `ply < 140, |cp| <= 1200` samples from `700` `depth=9` `gen13_v2` self-play games
+/// (`Val NLL: 0.861899 -> 0.813110`, `Binned-RMSE: 0.0695 -> 0.0561`).
+/// `m` is clamped to `WDL_MATERIAL_MIN..=WDL_MATERIAL_MAX` (`17..=78`).
+#[inline]
+pub fn wdl_params(material: u32) -> (f64, f64) {
+    const PA: [f64; 4] = [194.614_490, -129.460_563, 6.922_263, -7.479_556];
+    const PB: [f64; 4] = [190.119_859, 7.723_134, -2.307_114, 1.691_539];
+    let m = material.clamp(WDL_MATERIAL_MIN, WDL_MATERIAL_MAX) as f64;
+    let t = (m - (WDL_MATERIAL_DEFAULT as f64)) / 32.0;
+    let a = (PA[0] + t * (PA[1] + t * (PA[2] + t * PA[3]))).max(80.0);
+    let b = (PB[0] + t * (PB[1] + t * (PB[2] + t * PB[3]))).max(60.0);
+    (a, b)
+}
+
+/// Computes material-dependent UCI objective Win / Draw / Loss probabilities (permille, summing to 1000).
+pub fn compute_objective_wdl_with_material(cp: i32, material: u32) -> (u16, u16, u16) {
     if cp > MATE_THRESHOLD {
         return (1000, 0, 0);
     }
     if cp < -MATE_THRESHOLD {
         return (0, 0, 1000);
     }
-    let a = 262.0; // centipawn offset for 50% win threshold calibrated on gen11_c768 NNUE (EVAL_SCALE=400)
-    let b = 199.0; // logistic spread calibrated on 58,089 ply<140 (71,540 total) depth>=9 gen11_c768 samples (RMSE=0.0344)
+    let (a, b) = wdl_params(material);
     let x = cp as f64;
     let w = 1000.0 / (1.0 + ((a - x) / b).exp());
     let l = 1000.0 / (1.0 + ((a + x) / b).exp());
@@ -127,9 +141,20 @@ pub fn compute_objective_wdl(cp: i32) -> (u16, u16, u16) {
     (win, draw, loss)
 }
 
-/// Computes practical Human Win / Draw / Loss probabilities (permille, summing to 1000).
+/// Computes standard UCI objective Win / Draw / Loss probabilities at default middlegame material (`58`).
+pub fn compute_objective_wdl(cp: i32) -> (u16, u16, u16) {
+    compute_objective_wdl_with_material(cp, WDL_MATERIAL_DEFAULT)
+}
+
+/// Computes material-dependent practical Human Win / Draw / Loss probabilities (permille, summing to 1000).
 /// Higher sharpness, lower Elo, or heavier time pressure shrink the draw band and raise decisive chances.
-pub fn compute_human_wdl(cp: i32, sharpness: i32, elo: i32, time_pressure: i32) -> (u16, u16, u16) {
+pub fn compute_human_wdl_with_material(
+    cp: i32,
+    material: u32,
+    sharpness: i32,
+    elo: i32,
+    time_pressure: i32,
+) -> (u16, u16, u16) {
     if cp > MATE_THRESHOLD {
         return (1000, 0, 0);
     }
@@ -140,9 +165,13 @@ pub fn compute_human_wdl(cp: i32, sharpness: i32, elo: i32, time_pressure: i32) 
     let tp = time_pressure.clamp(0, 100) as f64;
     let elo_gap = (2750 - elo.clamp(800, 3000)).max(0) as f64;
 
-    // Shrink draw offset `a` and widen spread `b` as volatility / human error probability grows (anchored to gen11_c768 scale)
-    let a = (262.0 - sharp * 1.30 - tp * 0.70 - elo_gap * 0.070).clamp(35.0, 265.0);
-    let b = (210.0 + sharp * 0.75 + tp * 0.45 + elo_gap * 0.045).clamp(185.0, 380.0);
+    let (a_obj, b_obj) = wdl_params(material);
+    let (a_ref, b_ref) = wdl_params(WDL_MATERIAL_DEFAULT);
+    // Shrink draw offset `a` and widen spread `b` proportionally to material-adjusted objective curve
+    let a_shift = (sharp * 1.30 + tp * 0.70 + elo_gap * 0.070) * (a_obj / a_ref);
+    let b_shift = (sharp * 0.75 + tp * 0.45 + elo_gap * 0.045) * (b_obj / b_ref);
+    let a = (a_obj - a_shift).clamp(35.0, a_obj.max(40.0));
+    let b = (b_obj + b_shift).clamp(60.0, 480.0);
     let x = cp as f64;
 
     let w = 1000.0 / (1.0 + ((a - x) / b).exp());
@@ -151,6 +180,11 @@ pub fn compute_human_wdl(cp: i32, sharpness: i32, elo: i32, time_pressure: i32) 
     let loss = l.round().clamp(0.0, (1000 - win) as f64) as u16;
     let draw = 1000u16.saturating_sub(win + loss);
     (win, draw, loss)
+}
+
+/// Computes practical Human Win / Draw / Loss probabilities at default middlegame material (`58`).
+pub fn compute_human_wdl(cp: i32, sharpness: i32, elo: i32, time_pressure: i32) -> (u16, u16, u16) {
+    compute_human_wdl_with_material(cp, WDL_MATERIAL_DEFAULT, sharpness, elo, time_pressure)
 }
 
 #[allow(dead_code)]
@@ -524,8 +558,10 @@ pub fn decide_human_move(
 
     let chosen_move = select_move(&reports, result.best_move, config, board.hash, live_update);
 
-    let obj_wdl = compute_objective_wdl(result.score);
-    let human_wdl = compute_human_wdl(result.score, sharpness_score, effective_elo, tp);
+    let wdl_mat = board.wdl_material();
+    let obj_wdl = compute_objective_wdl_with_material(result.score, wdl_mat);
+    let human_wdl =
+        compute_human_wdl_with_material(result.score, wdl_mat, sharpness_score, effective_elo, tp);
 
     if config.emit_commentary {
         emit_commentator_report(
@@ -969,7 +1005,19 @@ fn fmt_cp(cp: i32) -> String {
 }
 
 fn escape_json_str(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn build_studio_headline(
@@ -1061,7 +1109,7 @@ fn format_shamata_json_with_net(
                 })
                 .unwrap_or_default();
             format!(
-                "{{\"move\":\"{}\",\"depth\":{},\"obj_cp\":{},\"practical_cp\":{},\"risk\":{},\"fragility\":{},\"volatility_cp\":{},\"depth_jump\":{},\"own_gap\":{},\"opp_gap\":{},\"root_nodes\":{},\"trades_queen\":{},\"computer_move\":{},\"pv\":[{}],\"reason\":\"{}\"}}",
+                "{{\"move\":\"{}\",\"depth\":{},\"obj_cp\":{},\"practical_cp\":{},\"risk\":{},\"fragility\":{},\"volatility_cp\":{},\"depth_jump\":{},\"own_gap\":{},\"opp_gap\":{},\"tension_cp\":{},\"root_nodes\":{},\"trades_queen\":{},\"computer_move\":{},\"pv\":[{}],\"reason\":\"{}\"}}",
                 r.mv.to_uci(),
                 r.depth,
                 r.objective_cp,
@@ -1072,6 +1120,7 @@ fn format_shamata_json_with_net(
                 r.depth_jump_cp,
                 r.own_only_move_gap,
                 r.opp_only_move_gap,
+                r.tension_cp,
                 r.root_nodes,
                 r.trades_queen,
                 r.is_computer_move,
@@ -1080,12 +1129,16 @@ fn format_shamata_json_with_net(
             )
         })
         .collect();
+    let nps = (raw.nodes.saturating_mul(1000)) / raw.time_ms.max(1);
     let headline = build_studio_headline(config, raw, reports, chosen, sharpness);
     format!(
-        "{{\"live\":{},\"depth\":{},\"nodes\":{},\"sharpness\":{},\"sharpness_label\":\"{}\",\"obj_wdl\":[{},{},{}],\"human_wdl\":[{},{},{}],\"engine_move\":\"{}\",\"human_move\":\"{}\",\"human_mode\":{},\"style\":\"{}\",\"time_pressure\":{},\"limit_strength\":{},\"elo\":{},\"sparring_focus\":\"{}\",\"eval_net\":\"{}\",\"tb_hit\":{},\"move_budget_ms\":{},\"ponder_hit\":{},\"headline\":\"{}\",\"candidates\":[{}]}}",
+        "{{\"live\":{},\"depth\":{},\"seldepth\":{},\"nodes\":{},\"nps\":{},\"time_ms\":{},\"sharpness\":{},\"sharpness_label\":\"{}\",\"obj_wdl\":[{},{},{}],\"human_wdl\":[{},{},{}],\"engine_move\":\"{}\",\"human_move\":\"{}\",\"human_mode\":{},\"style\":\"{}\",\"time_pressure\":{},\"limit_strength\":{},\"elo\":{},\"sparring_focus\":\"{}\",\"eval_net\":\"{}\",\"tb_hit\":{},\"move_budget_ms\":{},\"ponder_hit\":{},\"headline\":\"{}\",\"candidates\":[{}]}}",
         live_update,
         raw.depth,
+        raw.seldepth,
         raw.nodes,
+        nps,
+        raw.time_ms,
         sharpness,
         sharpness_label(sharpness),
         obj_wdl.0,
@@ -1276,39 +1329,47 @@ mod tests {
         let w0 = compute_objective_wdl(0);
         assert_eq!(w0.0, w0.2);
         assert!(
-            (540..=620).contains(&w0.1),
-            "0 cp draw out of range for gen11_c768: {w0:?}"
+            (440..=505).contains(&w0.1),
+            "0 cp middlegame draw out of range for gen13_v2 (m=58): {w0:?}"
         );
 
         let w100 = compute_objective_wdl(100);
         assert!(
-            (280..=340).contains(&w100.0),
-            "100 cp win out of range: {w100:?}"
+            (350..=405).contains(&w100.0),
+            "100 cp middlegame win out of range: {w100:?}"
         );
         assert!(
-            (520..=590).contains(&w100.1),
-            "100 cp draw out of range: {w100:?}"
+            (415..=480).contains(&w100.1),
+            "100 cp middlegame draw out of range: {w100:?}"
         );
 
         let w200 = compute_objective_wdl(200);
         assert!(
-            (390..=460).contains(&w200.0),
-            "200 cp win out of range: {w200:?}"
+            (485..=530).contains(&w200.0),
+            "200 cp middlegame win out of range: {w200:?}"
         );
         assert!(
-            (450..=520).contains(&w200.1),
-            "200 cp draw out of range: {w200:?}"
+            (350..=415).contains(&w200.1),
+            "200 cp middlegame draw out of range: {w200:?}"
         );
 
-        let w262 = compute_objective_wdl(262);
+        let w195 = compute_objective_wdl(195);
         assert!(
-            (485..=515).contains(&w262.0),
-            "262 cp (50% win anchor) out of range: {w262:?}"
+            (485..=515).contains(&w195.0),
+            "195 cp (50% win anchor at m=58) out of range: {w195:?}"
         );
 
         let w400 = compute_objective_wdl(400);
-        assert!(w400.0 >= 640, "400 cp win too low: {w400:?}");
-        assert!(w400.2 <= 45, "400 cp loss too high: {w400:?}");
+        assert!(w400.0 >= 710, "400 cp win too low: {w400:?}");
+        assert!(w400.2 <= 55, "400 cp loss too high: {w400:?}");
+
+        // Material sensitivity: endgame (m=17) draws far more than opening (m=78)
+        let eg0 = compute_objective_wdl_with_material(0, 17);
+        let op0 = compute_objective_wdl_with_material(0, 78);
+        assert!(
+            eg0.1 >= 750 && op0.1 <= 340 && eg0.1 > op0.1 + 400,
+            "material sensitivity mismatch: eg={eg0:?}, op={op0:?}"
+        );
 
         assert_eq!(compute_objective_wdl(MATE_THRESHOLD + 1), (1000, 0, 0));
         assert_eq!(compute_objective_wdl(-MATE_THRESHOLD - 1), (0, 0, 1000));
@@ -1316,42 +1377,73 @@ mod tests {
 
     #[test]
     fn wdl_monotonicity_and_human_clamp_invariants() {
-        let mut prev_obj = compute_objective_wdl(-1500);
-        for cp in (-1495..=1500).step_by(5) {
-            let cur = compute_objective_wdl(cp);
-            assert_eq!(cur.0 + cur.1 + cur.2, 1000);
+        // Sweep every integer material value 17..=78 for positivity, symmetry, sum=1000, and cp monotonicity
+        for mat in WDL_MATERIAL_MIN..=WDL_MATERIAL_MAX {
+            let (a, b) = wdl_params(mat);
+            assert!(a >= 80.0 && b >= 60.0, "bad params at m={mat}: ({a}, {b})");
+            let mut prev_obj = compute_objective_wdl_with_material(-1500, mat);
+            assert_eq!(prev_obj.0 + prev_obj.1 + prev_obj.2, 1000);
+            for cp in (-1450..=1500).step_by(50) {
+                let cur = compute_objective_wdl_with_material(cp, mat);
+                let neg = compute_objective_wdl_with_material(-cp, mat);
+                assert_eq!(cur.0 + cur.1 + cur.2, 1000);
+                assert_eq!(cur.0, neg.2);
+                assert_eq!(cur.1, neg.1);
+                assert!(
+                    cur.0 >= prev_obj.0,
+                    "obj win must be monotonic at m={mat} cp={cp}: {prev_obj:?} -> {cur:?}"
+                );
+                assert!(
+                    cur.2 <= prev_obj.2,
+                    "obj loss must be monotonic at m={mat} cp={cp}: {prev_obj:?} -> {cur:?}"
+                );
+                prev_obj = cur;
+            }
+            // Human WDL must always have draw <= objective draw at cp = 0
+            let o0 = compute_objective_wdl_with_material(0, mat);
+            let h0 = compute_human_wdl_with_material(0, mat, 50, 2000, 30);
             assert!(
-                cur.0 >= prev_obj.0,
-                "obj win must be monotonic at {cp}: {prev_obj:?} -> {cur:?}"
+                h0.1 <= o0.1,
+                "human draw must not exceed obj draw at m={mat}: {h0:?} vs {o0:?}"
             );
-            assert!(
-                cur.2 <= prev_obj.2,
-                "obj loss must be monotonic at {cp}: {prev_obj:?} -> {cur:?}"
-            );
-            prev_obj = cur;
         }
 
         // Sweep human WDL clamp extremes across Elo 800..3000, sharpness 0..100, time_pressure 0..100
-        for &elo in &[500, 800, 1500, 2200, 2750, 3200] {
-            for &sharp in &[0, 50, 100, 150] {
-                for &tp in &[0, 40, 100, 150] {
-                    let mut prev_h = compute_human_wdl(-1500, sharp, elo, tp);
-                    assert_eq!(prev_h.0 + prev_h.1 + prev_h.2, 1000);
-                    for cp in (-1450..=1500).step_by(50) {
-                        let cur = compute_human_wdl(cp, sharp, elo, tp);
-                        assert_eq!(cur.0 + cur.1 + cur.2, 1000);
-                        assert!(cur.0 >= prev_h.0);
-                        assert!(cur.2 <= prev_h.2);
-                        prev_h = cur;
+        for &mat in &[17u32, 36, 58, 78] {
+            for &elo in &[500, 800, 1500, 2200, 2750, 3200] {
+                for &sharp in &[0, 50, 100, 150] {
+                    for &tp in &[0, 40, 100, 150] {
+                        let mut prev_h =
+                            compute_human_wdl_with_material(-1500, mat, sharp, elo, tp);
+                        assert_eq!(prev_h.0 + prev_h.1 + prev_h.2, 1000);
+                        for cp in (-1450..=1500).step_by(50) {
+                            let cur = compute_human_wdl_with_material(cp, mat, sharp, elo, tp);
+                            assert_eq!(cur.0 + cur.1 + cur.2, 1000);
+                            assert!(cur.0 >= prev_h.0);
+                            assert!(cur.2 <= prev_h.2);
+                            prev_h = cur;
+                        }
+                        assert_eq!(
+                            compute_human_wdl_with_material(
+                                MATE_THRESHOLD + 1,
+                                mat,
+                                sharp,
+                                elo,
+                                tp
+                            ),
+                            (1000, 0, 0)
+                        );
+                        assert_eq!(
+                            compute_human_wdl_with_material(
+                                -MATE_THRESHOLD - 1,
+                                mat,
+                                sharp,
+                                elo,
+                                tp
+                            ),
+                            (0, 0, 1000)
+                        );
                     }
-                    assert_eq!(
-                        compute_human_wdl(MATE_THRESHOLD + 1, sharp, elo, tp),
-                        (1000, 0, 0)
-                    );
-                    assert_eq!(
-                        compute_human_wdl(-MATE_THRESHOLD - 1, sharp, elo, tp),
-                        (0, 0, 1000)
-                    );
                 }
             }
         }
@@ -1745,6 +1837,10 @@ mod tests {
             "\"ponder_hit\":",
             "\"headline\":\"",
             "\"depth\":",
+            "\"seldepth\":",
+            "\"nps\":",
+            "\"time_ms\":",
+            "\"tension_cp\":",
             "\"trades_queen\":",
             "\"pv\":[",
         ] {
@@ -1922,7 +2018,9 @@ mod tests {
             best_move: mate_mv,
             score: MATE_THRESHOLD + 50,
             depth: 6,
+            seldepth: 6,
             nodes: 1_000,
+            time_ms: 10,
             pv_lines: vec![crate::search::PvLine {
                 mv: mate_mv,
                 score: MATE_THRESHOLD + 50,

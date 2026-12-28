@@ -1,24 +1,29 @@
-name: Feature Request
-description: Propose a search, NNUE, HumanMode, broadcast telemetry, or tooling improvement
-title: "[Feature]: "
+name: "Feature Request"
+description: "Suggest an improvement to search, NNUE, HumanGM sparring, UCI, or the Lichess bot."
 labels: ["enhancement"]
 body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Area"
+      options:
+        - "Search & Move Ordering"
+        - "NNUE Architecture / Training"
+        - "HumanGM & Elo Sparring"
+        - "UCI / SHAMATA_JSON Contract"
+        - "Native Lichess Bot"
+        - "Docs / Benchmarks / Tooling"
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:
-      label: Problem or Opportunity
-      description: What Elo gain, practicality improvement, or workflow benefit does this address?
+      label: "What problem would this solve?"
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed Solution
-      description: Describe the design and how it respects Shamata NNUE's atomic-patch & zero-bloat principles.
+      label: "Suggested solution or idea"
     validations:
       required: true
-  - type: textarea
-    id: validation
-    attributes:
-      label: Validation Plan
-      description: e.g. bench 9 1 signature check, fastchess SPRT [0, 10], or unit tests.

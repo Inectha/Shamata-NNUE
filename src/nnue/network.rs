@@ -5,7 +5,15 @@ use std::alloc::{alloc_zeroed, handle_alloc_error, Layout};
 use std::fmt;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+static NEXT_NET_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_net_id() -> u64 {
+    NEXT_NET_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 use super::v2::{
     NnueWeightsV2, V2_ARCH_ID, V2_EXPECTED_FILE_SIZE, V2_FORMAT_VERSION, V2_HL, V2_INPUT_FEATURES,
@@ -20,8 +28,8 @@ use crate::types::Color;
 #[repr(C, align(64))]
 struct AlignedEmbedded<const N: usize>([u8; N]);
 
-static EMBEDDED_NETWORK: AlignedEmbedded<EXPECTED_FILE_SIZE> =
-    AlignedEmbedded(*include_bytes!("../../nets/gen11_c768.nnue"));
+static EMBEDDED_NETWORK: AlignedEmbedded<V2_EXPECTED_FILE_SIZE> =
+    AlignedEmbedded(*include_bytes!("../../nets/gen13_v2.nnue"));
 
 /// Pure-POD 64-byte aligned weight tables allocated directly on the heap
 /// to prevent stack overflow (~790 KB) on Windows debug/test threads.
@@ -55,6 +63,7 @@ pub enum NnueWeightsKind {
 }
 
 pub struct NnueNetwork {
+    pub net_id: u64,
     pub name: String,
     pub weights: NnueWeightsKind,
 }
@@ -147,7 +156,7 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
 }
 
 impl NnueNetwork {
-    /// Returns the raw embedded default network bytes (`nets/gen11_c768.nnue`, `64`-byte aligned).
+    /// Returns the raw embedded default network bytes (`nets/gen13_v2.nnue`, `64`-byte aligned).
     #[inline]
     pub fn embedded_bytes() -> &'static [u8] {
         &EMBEDDED_NETWORK.0
@@ -156,7 +165,7 @@ impl NnueNetwork {
     /// Parses and validates the compile-time embedded default network.
     pub fn embedded() -> Arc<Self> {
         Self::from_bytes(Self::embedded_bytes())
-            .expect("embedded nets/gen11_c768.nnue must conform to SHNN v1 spec")
+            .expect("embedded nets/gen13_v2.nnue must conform to SHNN v2 spec")
     }
 
     /// Loads and validates an external `.nnue` file from disk.
@@ -277,6 +286,7 @@ impl NnueNetwork {
         debug_assert_eq!(cursor, EXPECTED_FILE_SIZE);
 
         Ok(Arc::new(Self {
+            net_id: next_net_id(),
             name,
             weights: NnueWeightsKind::V1(weights),
         }))
@@ -393,6 +403,7 @@ impl NnueNetwork {
         debug_assert_eq!(cursor, V2_EXPECTED_FILE_SIZE);
 
         Ok(Arc::new(Self {
+            net_id: next_net_id(),
             name,
             weights: NnueWeightsKind::V2(weights_v2),
         }))

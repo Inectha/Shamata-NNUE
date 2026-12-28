@@ -110,6 +110,17 @@ def log_bucket_distribution(records: np.ndarray) -> None:
     print("STM King-bucket distribution (0..11):")
     print("  " + " | ".join(f"k{i}:{king_hist[i]:,}" for i in range(12)))
 
+    hm = records[:, 29].astype(np.int32)
+    hm_low = int((hm < 24).sum())
+    hm_mid = int(((hm >= 24) & (hm < 50)).sum())
+    hm_high = int((hm >= 50).sum())
+    print(
+        f"Halfmove distribution (byte 29): "
+        f"0..23:{hm_low:,} ({100.0 * hm_low / max(n,1):.2f}%) | "
+        f"24..49:{hm_mid:,} ({100.0 * hm_mid / max(n,1):.2f}%) | "
+        f"50+:{hm_high:,} ({100.0 * hm_high / max(n,1):.2f}%)"
+    )
+
 
 class ShamataNNUE(nn.Module):
     def __init__(self, arch: ArchConfig, seed: int = 0, use_factorizer: bool = True) -> None:
@@ -179,22 +190,33 @@ class ShamataNNUE(nn.Module):
         ntm_feats: torch.Tensor,
         offsets: torch.Tensor,
         out_buckets: torch.Tensor | None = None,
+        skip_ft_delta: bool = False,
     ) -> torch.Tensor:
-        acc_stm = (
-            F.embedding_bag(stm_feats, self.ft_weights, offsets=offsets, mode="sum")
-            + self.ft_bias
-        )
-        acc_ntm = (
-            F.embedding_bag(ntm_feats, self.ft_weights, offsets=offsets, mode="sum")
-            + self.ft_bias
-        )
-        if self.ft_base is not None:
-            acc_stm = acc_stm + F.embedding_bag(
-                stm_feats % 768, self.ft_base, offsets=offsets, mode="sum"
+        if skip_ft_delta and self.ft_base is not None:
+            acc_stm = (
+                F.embedding_bag(stm_feats % 768, self.ft_base, offsets=offsets, mode="sum")
+                + self.ft_bias
             )
-            acc_ntm = acc_ntm + F.embedding_bag(
-                ntm_feats % 768, self.ft_base, offsets=offsets, mode="sum"
+            acc_ntm = (
+                F.embedding_bag(ntm_feats % 768, self.ft_base, offsets=offsets, mode="sum")
+                + self.ft_bias
             )
+        else:
+            acc_stm = (
+                F.embedding_bag(stm_feats, self.ft_weights, offsets=offsets, mode="sum")
+                + self.ft_bias
+            )
+            acc_ntm = (
+                F.embedding_bag(ntm_feats, self.ft_weights, offsets=offsets, mode="sum")
+                + self.ft_bias
+            )
+            if self.ft_base is not None:
+                acc_stm = acc_stm + F.embedding_bag(
+                    stm_feats % 768, self.ft_base, offsets=offsets, mode="sum"
+                )
+                acc_ntm = acc_ntm + F.embedding_bag(
+                    ntm_feats % 768, self.ft_base, offsets=offsets, mode="sum"
+                )
         act_stm = acc_stm.clamp(0.0, 1.0).square()
         act_ntm = acc_ntm.clamp(0.0, 1.0).square()
 
@@ -226,7 +248,7 @@ class ShamataNNUE(nn.Module):
 
 
 def load_bullet_records(paths: list[Path]) -> np.ndarray:
-    chunks: list[np.ndarray] = []
+    counts: list[int] = []
     for p in paths:
         if not p.is_file():
             raise FileNotFoundError(f"Data file not found: {p}")
@@ -235,12 +257,21 @@ def load_bullet_records(paths: list[Path]) -> np.ndarray:
             raise ValueError(
                 f"File {p} has size {size} bytes, which is not a positive multiple of 32"
             )
-        arr = np.fromfile(p, dtype=np.uint8).reshape(-1, 32)
-        chunks.append(arr)
-        print(f"Loaded {len(arr):,} positions from {p}")
-    if len(chunks) == 1:
-        return chunks[0]
-    return np.concatenate(chunks, axis=0)
+        counts.append(size // 32)
+
+    total_n = sum(counts)
+    records = np.empty((total_n, 32), dtype=np.uint8)
+    offset = 0
+    for p, n in zip(paths, counts):
+        with open(p, "rb") as f:
+            buf = np.fromfile(f, dtype=np.uint8, count=n * 32)
+        if buf.size != n * 32:
+            raise ValueError(f"Short read from {p}: got {buf.size} bytes, expected {n * 32}")
+        records[offset : offset + n] = buf.reshape(n, 32)
+        del buf
+        offset += n
+        print(f"Loaded {n:,} positions from {p}")
+    return records
 
 
 def decode_batch(
@@ -354,8 +385,12 @@ def load_shnn_into_model(model: ShamataNNUE, path: Path) -> None:
     dev = model.ft_weights.device
     with torch.no_grad():
         if model.ft_base is not None:
-            model.ft_base.zero_()
-        model.ft_weights.copy_(torch.from_numpy(ft_w).to(dev))
+            ft_base_np = ft_w.reshape(arch.king_buckets, 768, arch.hl).mean(axis=0)
+            ft_delta_np = ft_w - np.tile(ft_base_np, (arch.king_buckets, 1))
+            model.ft_base.copy_(torch.from_numpy(ft_base_np).to(dev))
+            model.ft_weights.copy_(torch.from_numpy(ft_delta_np).to(dev))
+        else:
+            model.ft_weights.copy_(torch.from_numpy(ft_w).to(dev))
         model.ft_bias.copy_(torch.from_numpy(ft_b).to(dev))
 
         if arch.output_buckets == 1:
@@ -377,13 +412,24 @@ def load_shnn_into_model(model: ShamataNNUE, path: Path) -> None:
                 off += arch.hl
             out_b = payload[off : off + arch.output_buckets].astype(np.float32) / float(QA * QB)
             if model.use_out_factorizer:
-                assert model.out_stm_base is not None and model.out_ntm_base is not None and model.out_bias_base is not None
-                model.out_stm_base.zero_()
-                model.out_ntm_base.zero_()
-                model.out_bias_base.zero_()
-            model.out_stm.copy_(torch.from_numpy(out_s).to(dev))
-            model.out_ntm.copy_(torch.from_numpy(out_n).to(dev))
-            model.out_bias.copy_(torch.from_numpy(out_b).to(dev))
+                assert (
+                    model.out_stm_base is not None
+                    and model.out_ntm_base is not None
+                    and model.out_bias_base is not None
+                )
+                out_s_base_np = out_s.mean(axis=0)
+                out_n_base_np = out_n.mean(axis=0)
+                out_b_base_np = np.array([out_b.mean()], dtype=np.float32)
+                model.out_stm_base.copy_(torch.from_numpy(out_s_base_np).to(dev))
+                model.out_ntm_base.copy_(torch.from_numpy(out_n_base_np).to(dev))
+                model.out_bias_base.copy_(torch.from_numpy(out_b_base_np).to(dev))
+                model.out_stm.copy_(torch.from_numpy(out_s - out_s_base_np[None, :]).to(dev))
+                model.out_ntm.copy_(torch.from_numpy(out_n - out_n_base_np[None, :]).to(dev))
+                model.out_bias.copy_(torch.from_numpy(out_b - out_b_base_np).to(dev))
+            else:
+                model.out_stm.copy_(torch.from_numpy(out_s).to(dev))
+                model.out_ntm.copy_(torch.from_numpy(out_n).to(dev))
+                model.out_bias.copy_(torch.from_numpy(out_b).to(dev))
 
 
 def export_shnn(
@@ -497,8 +543,80 @@ def parse_args() -> argparse.Namespace:
         default=1e-2,
         help="AdamW weight decay for per-bucket residual weights when factorizer is enabled",
     )
+    p.add_argument(
+        "--bucket-lr-scale",
+        type=float,
+        default=0.20,
+        help="LR multiplier for per-bucket residual weights when factorizer is enabled",
+    )
+    p.add_argument(
+        "--bucket-eps",
+        type=float,
+        default=1e-5,
+        help="AdamW eps for sparse king-bucket ft_weights residuals (frequency-adaptive shrinkage)",
+    )
+    p.add_argument(
+        "--out-bucket-wd",
+        type=float,
+        default=1e-2,
+        help="AdamW weight decay for 8-bucket output layer residuals",
+    )
+    p.add_argument(
+        "--base-lr-scale",
+        type=float,
+        default=1.0,
+        help="LR multiplier for shared base_params, out_delta_params, and biases (0.0 freezes base)",
+    )
+    p.add_argument(
+        "--eval-only",
+        action="store_true",
+        default=False,
+        help="Evaluate --init network on validation split and exit without training",
+    )
     p.add_argument("--seed", type=int, default=42, help="Random seed")
     return p.parse_args()
+
+
+def evaluate_val_loss(
+    model: ShamataNNUE,
+    val_data: torch.Tensor,
+    byte_to_bits: torch.Tensor,
+    kb_lut: torch.Tensor,
+    arch: ArchConfig,
+    wdl_lambda: float,
+    loss_name: str,
+    batch_size: int,
+    preload_gpu: bool,
+    pinned_buf: torch.Tensor | None,
+    device: torch.device,
+    skip_ft_delta: bool = False,
+) -> float:
+    model.eval()
+    val_n = len(val_data)
+    val_loss_sum = 0.0
+    with torch.no_grad():
+        for start in range(0, val_n, batch_size):
+            batch = val_data[start : start + batch_size]
+            if not preload_gpu:
+                assert pinned_buf is not None
+                n_b = len(batch)
+                pinned_buf[:n_b].copy_(batch)
+                batch = pinned_buf[:n_b].to(device, non_blocking=True)
+            stm_f, ntm_f, offsets, out_b, target = decode_batch(
+                batch, byte_to_bits, kb_lut, arch, wdl_lambda
+            )
+            logits = model(stm_f, ntm_f, offsets, out_b, skip_ft_delta=skip_ft_delta)
+            if loss_name == "bce":
+                val_loss_sum += F.binary_cross_entropy_with_logits(
+                    logits, target, reduction="sum"
+                ).item()
+            elif loss_name == "power26":
+                pred = torch.sigmoid(logits)
+                val_loss_sum += (pred - target).abs().pow(2.6).sum().item()
+            else:
+                pred = torch.sigmoid(logits)
+                val_loss_sum += F.mse_loss(pred, target, reduction="sum").item()
+    return val_loss_sum / val_n
 
 
 def main() -> int:
@@ -549,19 +667,27 @@ def main() -> int:
     print(f"Total: {total_n:,} | Train: {train_n:,} | Val: {val_n:,}")
 
     vram_bytes = train_n * 32 + val_n * 32
-    preload_gpu = vram_bytes <= 1_500_000_000
+    preload_gpu = vram_bytes <= 2_600_000_000
+    pinned_buf: torch.Tensor | None = None
     if preload_gpu:
-        train_data = torch.from_numpy(records[train_idx].copy()).to(device)
-        val_data = torch.from_numpy(records[val_idx].copy()).to(device) if val_n > 0 else None
+        val_arr = records[val_idx].copy() if val_n > 0 else None
+        train_arr = records[train_idx].copy()
+        del records
+        train_data = torch.from_numpy(train_arr).to(device)
+        val_data = torch.from_numpy(val_arr).to(device) if val_arr is not None else None
+        del train_arr, val_arr
         print(f"Preloaded dataset into VRAM ({vram_bytes / (1024**2):.1f} MiB)")
     else:
-        train_data = torch.from_numpy(records[train_idx].copy()).pin_memory()
-        val_data = (
-            torch.from_numpy(records[val_idx].copy()).pin_memory() if val_n > 0 else None
+        val_arr = records[val_idx].copy() if val_n > 0 else None
+        train_arr = records[train_idx].copy()
+        del records
+        train_data = torch.from_numpy(train_arr)
+        val_data = torch.from_numpy(val_arr) if val_arr is not None else None
+        pinned_buf = torch.empty((args.batch_size, 32), dtype=torch.uint8, pin_memory=True)
+        print(
+            f"Streaming dataset from pageable RAM ({vram_bytes / (1024**2):.1f} MiB) "
+            f"via {args.batch_size * 32 / 1024:.0f} KiB pinned staging buffer"
         )
-        print(f"Streaming dataset from pinned RAM ({vram_bytes / (1024**2):.1f} MiB)")
-
-    del records
 
     byte_to_bits = build_byte_to_bits(device)
     kb_lut = build_king_bucket_lut(device)
@@ -571,39 +697,99 @@ def main() -> int:
         print(f"Initialized weights from {args.init}")
 
     base_params: list[nn.Parameter] = []
+    out_delta_params: list[nn.Parameter] = []
     delta_params: list[nn.Parameter] = []
     no_wd_params: list[nn.Parameter] = [model.ft_bias]
+    skip_ft_delta = False
 
     if model.ft_base is not None:
         base_params.append(model.ft_base)
-        delta_params.append(model.ft_weights)
+        if args.bucket_lr_scale == 0.0:
+            model.ft_weights.requires_grad_(False)
+            skip_ft_delta = not bool(torch.any(model.ft_weights != 0).item())
+        else:
+            delta_params.append(model.ft_weights)
     else:
         base_params.append(model.ft_weights)
 
     if model.use_out_factorizer:
-        assert model.out_stm_base is not None and model.out_ntm_base is not None and model.out_bias_base is not None
+        assert (
+            model.out_stm_base is not None
+            and model.out_ntm_base is not None
+            and model.out_bias_base is not None
+        )
         base_params.extend([model.out_stm_base, model.out_ntm_base])
-        delta_params.extend([model.out_stm, model.out_ntm])
+        out_delta_params.extend([model.out_stm, model.out_ntm])
         no_wd_params.extend([model.out_bias_base, model.out_bias])
         print(
-            f"Factorizers: input Chess768 + output shared base (wd={args.weight_decay}), "
-            f"bucket residuals (wd={args.bucket_wd})"
+            f"Factorizers: input Chess768 + output shared base (wd={args.weight_decay}, lr_scale={args.base_lr_scale}), "
+            f"out_delta (wd={args.out_bucket_wd}, lr_scale={args.base_lr_scale}), "
+            f"ft_delta (wd={args.bucket_wd}, lr_scale={args.bucket_lr_scale}, eps={args.bucket_eps}, "
+            f"skip_ft_delta={skip_ft_delta})"
         )
     else:
         base_params.extend([model.out_stm, model.out_ntm])
         no_wd_params.append(model.out_bias)
 
-    param_groups = [
-        {"params": base_params, "weight_decay": args.weight_decay},
-        {"params": no_wd_params, "weight_decay": 0.0},
-    ]
+    param_groups: list[dict[str, object]] = []
+    if args.base_lr_scale == 0.0:
+        for p in base_params + no_wd_params + out_delta_params:
+            p.requires_grad_(False)
+    else:
+        param_groups.append(
+            {"params": base_params, "weight_decay": args.weight_decay, "lr_scale": args.base_lr_scale}
+        )
+        param_groups.append(
+            {"params": no_wd_params, "weight_decay": 0.0, "lr_scale": args.base_lr_scale}
+        )
+        if out_delta_params:
+            param_groups.append(
+                {
+                    "params": out_delta_params,
+                    "weight_decay": args.out_bucket_wd,
+                    "lr_scale": args.base_lr_scale,
+                }
+            )
     if delta_params:
-        param_groups.append({"params": delta_params, "weight_decay": args.bucket_wd})
-
-    optimizer = torch.optim.AdamW(param_groups, lr=args.lr)
+        param_groups.append(
+            {
+                "params": delta_params,
+                "weight_decay": args.bucket_wd,
+                "lr_scale": args.bucket_lr_scale,
+                "eps": args.bucket_eps,
+            }
+        )
 
     best_val_loss = float("inf")
     best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    if val_data is not None and (args.init is not None or args.eval_only):
+        init_val = evaluate_val_loss(
+            model,
+            val_data,
+            byte_to_bits,
+            kb_lut,
+            arch,
+            args.wdl_lambda,
+            args.loss,
+            args.batch_size,
+            preload_gpu,
+            pinned_buf,
+            device,
+            skip_ft_delta=skip_ft_delta,
+        )
+        print(f"Init val_loss={init_val:.6f} (wdl_lambda={args.wdl_lambda:.2f})")
+        best_val_loss = init_val
+        if args.eval_only:
+            return 0
+    elif args.eval_only:
+        print("ERROR: --eval-only requires a non-empty validation split.", file=sys.stderr)
+        return 1
+
+    if not param_groups:
+        print("ERROR: all parameter groups are frozen (--base-lr-scale 0.0 with no ft_delta).", file=sys.stderr)
+        return 1
+    optimizer = torch.optim.AdamW(param_groups, lr=args.lr)
     train_start = time.perf_counter()
 
     for epoch in range(args.epochs):
@@ -615,27 +801,38 @@ def main() -> int:
             progress = epoch / max(args.epochs, 1)
             lr = args.lr * (1.0 - 0.9 * progress)
         for pg in optimizer.param_groups:
-            pg["lr"] = lr
+            pg["lr"] = lr * pg.get("lr_scale", 1.0)
 
         model.train()
         ep_perm = (
-            torch.randperm(train_n, device=device)
+            torch.from_numpy(
+                np.random.default_rng(args.seed + 1000 + epoch)
+                .permutation(train_n)
+                .astype(np.int32)
+            ).to(device)
             if preload_gpu
             else torch.randperm(train_n)
         )
 
         train_loss_sum = 0.0
         for start in range(0, train_n, args.batch_size):
-            idx = ep_perm[start : start + args.batch_size]
+            idx = (
+                ep_perm[start : start + args.batch_size].long()
+                if preload_gpu
+                else ep_perm[start : start + args.batch_size]
+            )
             batch = train_data[idx]
             if not preload_gpu:
-                batch = batch.to(device, non_blocking=True)
+                assert pinned_buf is not None
+                n_b = len(batch)
+                pinned_buf[:n_b].copy_(batch)
+                batch = pinned_buf[:n_b].to(device, non_blocking=True)
 
             stm_f, ntm_f, offsets, out_b, target = decode_batch(
                 batch, byte_to_bits, kb_lut, arch, args.wdl_lambda
             )
             optimizer.zero_grad(set_to_none=True)
-            logits = model(stm_f, ntm_f, offsets, out_b)
+            logits = model(stm_f, ntm_f, offsets, out_b, skip_ft_delta=skip_ft_delta)
             if args.loss == "bce":
                 loss = F.binary_cross_entropy_with_logits(logits, target)
             elif args.loss == "power26":
@@ -650,32 +847,25 @@ def main() -> int:
 
             train_loss_sum += loss.item() * len(batch)
 
+        del ep_perm
         train_loss = train_loss_sum / train_n
 
         val_loss = train_loss
         if val_data is not None:
-            model.eval()
-            val_loss_sum = 0.0
-            with torch.no_grad():
-                for start in range(0, val_n, args.batch_size):
-                    batch = val_data[start : start + args.batch_size]
-                    if not preload_gpu:
-                        batch = batch.to(device, non_blocking=True)
-                    stm_f, ntm_f, offsets, out_b, target = decode_batch(
-                        batch, byte_to_bits, kb_lut, arch, args.wdl_lambda
-                    )
-                    logits = model(stm_f, ntm_f, offsets, out_b)
-                    if args.loss == "bce":
-                        val_loss_sum += F.binary_cross_entropy_with_logits(
-                            logits, target, reduction="sum"
-                        ).item()
-                    elif args.loss == "power26":
-                        pred = torch.sigmoid(logits)
-                        val_loss_sum += (pred - target).abs().pow(2.6).sum().item()
-                    else:
-                        pred = torch.sigmoid(logits)
-                        val_loss_sum += F.mse_loss(pred, target, reduction="sum").item()
-            val_loss = val_loss_sum / val_n
+            val_loss = evaluate_val_loss(
+                model,
+                val_data,
+                byte_to_bits,
+                kb_lut,
+                arch,
+                args.wdl_lambda,
+                args.loss,
+                args.batch_size,
+                preload_gpu,
+                pinned_buf,
+                device,
+                skip_ft_delta=skip_ft_delta,
+            )
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss

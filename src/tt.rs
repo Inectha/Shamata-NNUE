@@ -148,6 +148,7 @@ impl TranspositionTable {
         let mut worst_priority = i32::MAX;
         let mut preserved_mv = 0u16;
         let mut found_same_key = false;
+        let mut matched_old_data = 0u64;
 
         for (i, slot) in bucket.slots.iter().enumerate() {
             let old_data = slot.data.load(Ordering::Relaxed);
@@ -168,6 +169,7 @@ impl TranspositionTable {
                     replace_idx = i;
                     preserved_mv = old_mv;
                     found_same_key = true;
+                    matched_old_data = old_data;
                     break;
                 } else {
                     return;
@@ -200,6 +202,11 @@ impl TranspositionTable {
             flag,
             cur_gen,
         );
+        if found_same_key && matched_old_data == new_data {
+            // Identical entry already stored: skip both atomic stores to avoid
+            // redundant MESI RFO cache-line ping-pong across Lazy SMP threads.
+            return;
+        }
         let slot = &bucket.slots[replace_idx];
         slot.key_xor_data.store(key ^ new_data, Ordering::Relaxed);
         slot.data.store(new_data, Ordering::Relaxed);
@@ -242,5 +249,31 @@ pub fn score_from_tt(score: i32, ply: i32) -> i32 {
         score + ply
     } else {
         score
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_store_preserves_exact_entry() {
+        let tt = TranspositionTable::new(1);
+        let key = 0x1234_5678_9abc_def0;
+        let mv = Move::new(12, 28, Move::FLAG_QUIET);
+
+        tt.store(key, 6, 42, TT_EXACT, mv, 3);
+        let first = tt.probe(key).expect("entry stored");
+
+        // Storing the exact same entry again takes the duplicate-skip fast path
+        tt.store(key, 6, 42, TT_EXACT, mv, 3);
+        let second = tt.probe(key).expect("entry preserved");
+
+        assert_eq!(first.mv, second.mv);
+        assert_eq!(first.score, second.score);
+        assert_eq!(first.depth, second.depth);
+        assert_eq!(first.flag, second.flag);
+        assert_eq!(second.mv, mv.0);
+        assert_eq!(second.score, 42);
     }
 }

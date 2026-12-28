@@ -11,6 +11,10 @@ use crate::zobrist::{piece_key, ZOBRIST};
 
 const PHASE_INC: [i32; 6] = [0, 1, 1, 2, 4, 0];
 
+pub const WDL_MATERIAL_MIN: u32 = 17;
+pub const WDL_MATERIAL_MAX: u32 = 78;
+pub const WDL_MATERIAL_DEFAULT: u32 = 58;
+
 pub const CASTLE_WK: u8 = 1;
 pub const CASTLE_WQ: u8 = 2;
 pub const CASTLE_BK: u8 = 4;
@@ -122,6 +126,15 @@ impl Board {
                     file += 1;
                 }
             }
+        }
+
+        if rank != 0 {
+            return Err("FEN board must have exactly 8 ranks".to_string());
+        }
+        if board.pieces[Color::White.index()][Piece::King.index()].count_ones() != 1
+            || board.pieces[Color::Black.index()][Piece::King.index()].count_ones() != 1
+        {
+            return Err("FEN must contain exactly one king per side".to_string());
         }
 
         board.side = match parts[1] {
@@ -239,6 +252,23 @@ impl Board {
     #[inline(always)]
     pub fn king_square(&self, color: Color) -> u8 {
         lsb(self.pieces[color.index()][Piece::King.index()])
+    }
+
+    /// Clamped Stockfish-style total piece material (`1*P + 3*N + 3*B + 5*R + 9*Q` in `17..=78`)
+    /// for material-dependent WDL probability modeling.
+    #[inline(always)]
+    pub fn wdl_material(&self) -> u32 {
+        let p = (self.pieces[0][Piece::Pawn.index()] | self.pieces[1][Piece::Pawn.index()])
+            .count_ones();
+        let n = (self.pieces[0][Piece::Knight.index()] | self.pieces[1][Piece::Knight.index()])
+            .count_ones();
+        let b = (self.pieces[0][Piece::Bishop.index()] | self.pieces[1][Piece::Bishop.index()])
+            .count_ones();
+        let r = (self.pieces[0][Piece::Rook.index()] | self.pieces[1][Piece::Rook.index()])
+            .count_ones();
+        let q = (self.pieces[0][Piece::Queen.index()] | self.pieces[1][Piece::Queen.index()])
+            .count_ones();
+        (p + 3 * (n + b) + 5 * r + 9 * q).clamp(WDL_MATERIAL_MIN, WDL_MATERIAL_MAX)
     }
 
     #[inline(always)]
@@ -799,5 +829,15 @@ mod tests {
         assert_eq!(promo_board.to_fen(), pre_fen);
         assert_eq!(promo_board.hash, pre_hash);
         assert_eq!(promo_board.phase, pre_phase);
+    }
+
+    #[test]
+    fn from_fen_rejects_missing_or_duplicate_kings_and_bad_ranks() {
+        assert!(Board::from_fen("8/8/8/8/8/8/8/4K3 w - - 0 1").is_err());
+        assert!(Board::from_fen("4k3/8/8/8/8/8/8/8 w - - 0 1").is_err());
+        assert!(Board::from_fen("8/8/8/8/8/8/8/8 w - - 0 1").is_err());
+        assert!(Board::from_fen("4k3/4k3/8/8/8/8/8/4K3 w - - 0 1").is_err());
+        assert!(Board::from_fen("4k3/8/8/8/8/8/4K3 w - - 0 1").is_err());
+        assert!(Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1").is_ok());
     }
 }

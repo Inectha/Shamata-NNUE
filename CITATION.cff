@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "Shamata NNUE"
+message: "If you reference Shamata NNUE in benchmarks, articles, or research, please cite this repository."
+type: software
+authors:
+  - alias: Inectha
+repository-code: "https://github.com/Inectha/Shamata-NNUE"
+url: "https://github.com/Inectha/Shamata-GUI"
+license: GPL-3.0
+version: "0.3.0"
+keywords:
+  - chess-engine
+  - rust
+  - nnue
+  - uci
+  - human-like-chess
+  - lichess-bot
+abstract: >-
+  Original UCI chess engine written in Rust combining alpha-beta search and
+  self-trained NNUE evaluation with a practical HumanGM risk analysis and
+  SHAMATA_JSON broadcast telemetry layer.

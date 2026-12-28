@@ -158,7 +158,7 @@ impl BulletRecord {
             result: wdl_stm,
             ksq: our_k_raw ^ flip,
             opp_ksq: opp_k_raw ^ (56 * (stm.opposite() as u8)),
-            extra: [0; 3],
+            extra: [board.halfmove.min(255) as u8, 0, 0],
         }
     }
 
@@ -565,7 +565,21 @@ fn play_single_game(
             });
         }
 
-        if score_white >= 2000 {
+        // Fortress-safe adjudication: never stamp a high-halfmove blockade (`>= 24`)
+        // as a decisive win without letting it play out to conversion or draw.
+        if board.halfmove >= 24 {
+            win_streak_white = 0;
+            win_streak_black = 0;
+            if samples.len() >= 64 && score_white.abs() <= 12 {
+                draw_streak += 1;
+                if draw_streak >= 10 {
+                    white_wdl = 1;
+                    break;
+                }
+            } else {
+                draw_streak = 0;
+            }
+        } else if score_white >= 2000 {
             win_streak_white += 1;
             win_streak_black = 0;
             draw_streak = 0;
@@ -581,11 +595,11 @@ fn play_single_game(
                 white_wdl = 0;
                 break;
             }
-        } else if samples.len() >= 40 && score_white.abs() <= 15 {
+        } else if samples.len() >= 64 && score_white.abs() <= 12 {
             draw_streak += 1;
             win_streak_white = 0;
             win_streak_black = 0;
-            if draw_streak >= 8 {
+            if draw_streak >= 10 {
                 white_wdl = 1;
                 break;
             }
@@ -595,7 +609,7 @@ fn play_single_game(
             draw_streak = 0;
         }
 
-        if board.fullmove >= 250 {
+        if board.fullmove >= 300 {
             white_wdl = 1;
             break;
         }
@@ -1052,6 +1066,7 @@ fn main() {
     let next_game = Arc::new(AtomicU64::new(0));
     let done_games = Arc::new(AtomicU64::new(0));
     let total_positions = Arc::new(AtomicU64::new(0));
+    let high_hm_positions = Arc::new(AtomicU64::new(0));
     let w_wins = Arc::new(AtomicU64::new(0));
     let draws = Arc::new(AtomicU64::new(0));
     let b_wins = Arc::new(AtomicU64::new(0));
@@ -1083,6 +1098,7 @@ fn main() {
         let next_c = next_game.clone();
         let done_c = done_games.clone();
         let pos_c = total_positions.clone();
+        let hhm_c = high_hm_positions.clone();
         let ww_c = w_wins.clone();
         let d_c = draws.clone();
         let bw_c = b_wins.clone();
@@ -1151,7 +1167,11 @@ fn main() {
                 };
 
                 let count = samples.len() as u64;
+                let mut local_hhm = 0u64;
                 for s in samples {
+                    if s.board.halfmove >= 24 {
+                        local_hhm += 1;
+                    }
                     let stm_wdl = if s.board.side == Color::White {
                         white_wdl
                     } else {
@@ -1176,6 +1196,7 @@ fn main() {
                 }
 
                 pos_c.fetch_add(count, Ordering::Relaxed);
+                hhm_c.fetch_add(local_hhm, Ordering::Relaxed);
                 done_c.fetch_add(1, Ordering::Relaxed);
 
                 if local_buf.len() >= 32 * 1024 {
@@ -1218,8 +1239,10 @@ fn main() {
 
     let elapsed = start.elapsed().as_secs_f64().max(0.001);
     let pos = total_positions.load(Ordering::Relaxed);
+    let hhm = high_hm_positions.load(Ordering::Relaxed);
+    let hhm_pct = (hhm as f64 * 100.0) / (pos.max(1) as f64);
     println!(
-        "DONE: {} games -> {pos} positions in {elapsed:.2}s ({} pos/s) | W/D/L {}/{}/{}",
+        "DONE: {} games -> {pos} positions in {elapsed:.2}s ({} pos/s) | W/D/L {}/{}/{} | high_hm(>=24)={hhm} ({hhm_pct:.2}%)",
         total_games,
         (pos as f64 / elapsed) as u64,
         w_wins.load(Ordering::Relaxed),
@@ -1252,6 +1275,20 @@ mod tests {
         assert_eq!(b_rec.ksq, w_rec.ksq);
         assert_eq!(b_rec.opp_ksq, w_rec.opp_ksq);
         assert_eq!(b_rec.pcs, w_rec.pcs);
+        assert_eq!(b_rec.extra[0], 0);
+    }
+
+    #[test]
+    fn bullet_record_encodes_halfmove_in_extra0_and_clamps_to_255() {
+        init_attacks();
+        assert_eq!(std::mem::size_of::<BulletRecord>(), 32);
+        let mut board = Board::from_fen("8/8/4k3/8/8/4K3/4P3/8 w - - 42 50").unwrap();
+        let rec42 = BulletRecord::from_board(&board, 120, 1);
+        assert_eq!(rec42.to_bytes()[29], 42);
+
+        board.halfmove = 300;
+        let rec_clamp = BulletRecord::from_board(&board, 0, 1);
+        assert_eq!(rec_clamp.to_bytes()[29], 255);
     }
 
     #[test]

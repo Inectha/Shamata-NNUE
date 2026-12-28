@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Shamata Chess Studio (Desktop GUI) Issues"
+    url: https://github.com/Inectha/Shamata-GUI/issues/new/choose
+    about: "Report UI, analysis studio, database, PDF, or E-Board issues in the GUI repository."
+  - name: "NNUE Format & Architecture Specification"
+    url: https://github.com/Inectha/Shamata-NNUE/blob/main/Docs/NNUE_SPEC.md
+    about: "Check the SHNN v1/v2 binary format, quantization, and SIMD parity contract."
+  - name: "Originality & Training Lineage"
+    url: https://github.com/Inectha/Shamata-NNUE/blob/main/Docs/ORIGINALITY.md
+    about: "Verify engine provenance, dataset lineage, and benchmark logs."
