@@ -105,6 +105,7 @@ jobs:
         include:
           - label: windows-x64-v2
             os: windows-latest
+            target: x86_64-pc-windows-msvc
             rustflags: "-C target-cpu=x86-64-v2"
             features: "lichess"
             artifact_suffix: "Windows-x64-v2"
@@ -114,6 +115,7 @@ jobs:
             check_avx512: false
           - label: windows-x64-avx2
             os: windows-latest
+            target: x86_64-pc-windows-msvc
             rustflags: "-C target-cpu=x86-64-v3"
             features: "lichess"
             artifact_suffix: "Windows-x64-avx2"
@@ -123,6 +125,7 @@ jobs:
             check_avx512: false
           - label: windows-x64-avx512
             os: windows-latest
+            target: x86_64-pc-windows-msvc
             rustflags: "-C target-cpu=x86-64-v4"
             features: "avx512,lichess"
             artifact_suffix: "Windows-x64-avx512"
@@ -132,6 +135,7 @@ jobs:
             check_avx512: true
           - label: linux-x64-v2
             os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             rustflags: "-C target-cpu=x86-64-v2"
             features: ""
             artifact_suffix: "Linux-x64-v2"
@@ -141,6 +145,7 @@ jobs:
             check_avx512: false
           - label: linux-x64-avx2
             os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             rustflags: "-C target-cpu=x86-64-v3"
             features: "lichess"
             artifact_suffix: "Linux-x64-avx2"
@@ -150,6 +155,7 @@ jobs:
             check_avx512: false
           - label: linux-x64-avx512
             os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             rustflags: "-C target-cpu=x86-64-v4"
             features: "avx512"
             artifact_suffix: "Linux-x64-avx512"
@@ -159,6 +165,7 @@ jobs:
             check_avx512: true
           - label: linux-arm64-neon
             os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
             rustflags: "-C target-cpu=generic"
             features: ""
             artifact_suffix: "Linux-arm64-neon"
@@ -167,7 +174,8 @@ jobs:
             archive: "tar.gz"
             check_avx512: false
           - label: macos-arm64-neon
-            os: macos-14
+            os: macos-15
+            target: aarch64-apple-darwin
             rustflags: "-C target-cpu=apple-m1"
             features: ""
             artifact_suffix: "macOS-arm64-neon"
@@ -199,18 +207,21 @@ jobs:
           key: ${{ matrix.label }}
 
       - name: Build release binaries
-        env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
         shell: bash
         run: |
           set -euo pipefail
+          # Scope target-cpu flags strictly to the target triple so host build scripts
+          # (e.g. num-traits build.rs) never SIGILL on non-AVX-512 GitHub runners.
+          TARGET_TRIPLE="${{ matrix.target }}"
+          UPPER_TRIPLE="$(echo "${TARGET_TRIPLE}" | tr '[:lower:]-' '[:upper:]_')"
+          export "CARGO_TARGET_${UPPER_TRIPLE}_RUSTFLAGS=${{ matrix.rustflags }}"
           BASE_FEAT=""
           if [[ "${{ matrix.features }}" == *avx512* ]]; then
             BASE_FEAT="--features avx512"
           fi
-          cargo build --release ${BASE_FEAT} --bin shamata
+          cargo build --release --target "${TARGET_TRIPLE}" ${BASE_FEAT} --bin shamata
           if [ "${{ matrix.build_lichess }}" = "true" ]; then
-            cargo build --release --features "${{ matrix.features }}" --bin shamata_lichess
+            cargo build --release --target "${TARGET_TRIPLE}" --features "${{ matrix.features }}" --bin shamata_lichess
           fi
 
       - name: Smoke-test UCI handshake (guarded for AVX-512 hosts)
@@ -229,7 +240,7 @@ jobs:
               exit 0
             fi
           fi
-          BIN="target/release/shamata${{ matrix.ext }}"
+          BIN="target/${{ matrix.target }}/release/shamata${{ matrix.ext }}"
           OUT="$(printf "uci\nisready\nquit\n" | "./$BIN")"
           echo "$OUT" | grep -q "^id name Shamata NNUE "
           echo "$OUT" | grep -q "^uciok$"
@@ -241,12 +252,13 @@ jobs:
         run: |
           $ver = "${{ needs.check-version.outputs.release_ver }}"
           $suffix = "${{ matrix.artifact_suffix }}"
+          $relDir = "target\${{ matrix.target }}\release"
           $dist = "dist"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item "target\release\shamata.exe" "$dist\shamata-$ver.exe" -Force
-          Copy-Item "target\release\shamata.exe" "$dist\shamata.exe" -Force
-          if (Test-Path "target\release\shamata_lichess.exe") {
-            Copy-Item "target\release\shamata_lichess.exe" "$dist\shamata_lichess.exe" -Force
+          Copy-Item "$relDir\shamata.exe" "$dist\shamata-$ver.exe" -Force
+          Copy-Item "$relDir\shamata.exe" "$dist\shamata.exe" -Force
+          if (Test-Path "$relDir\shamata_lichess.exe") {
+            Copy-Item "$relDir\shamata_lichess.exe" "$dist\shamata_lichess.exe" -Force
             Copy-Item "lichess.toml" "$dist\lichess.toml" -Force
           }
           Copy-Item "README.md" "$dist\README.md" -Force
@@ -267,13 +279,14 @@ jobs:
           set -euo pipefail
           VER="${{ needs.check-version.outputs.release_ver }}"
           SUFFIX="${{ matrix.artifact_suffix }}"
+          REL_DIR="target/${{ matrix.target }}/release"
           DIST="Shamata-NNUE-${VER}-${SUFFIX}"
           mkdir -p "${DIST}/Docs"
-          cp target/release/shamata "${DIST}/shamata-${VER}"
-          cp target/release/shamata "${DIST}/shamata"
+          cp "${REL_DIR}/shamata" "${DIST}/shamata-${VER}"
+          cp "${REL_DIR}/shamata" "${DIST}/shamata"
           chmod +x "${DIST}/shamata-${VER}" "${DIST}/shamata"
-          if [ -f target/release/shamata_lichess ]; then
-            cp target/release/shamata_lichess "${DIST}/shamata_lichess"
+          if [ -f "${REL_DIR}/shamata_lichess" ]; then
+            cp "${REL_DIR}/shamata_lichess" "${DIST}/shamata_lichess"
             chmod +x "${DIST}/shamata_lichess"
             cp lichess.toml "${DIST}/lichess.toml"
           fi

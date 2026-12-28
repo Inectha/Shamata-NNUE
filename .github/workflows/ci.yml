@@ -126,7 +126,7 @@ jobs:
             os: ubuntu-24.04-arm
             rustflags: "-C target-cpu=generic"
           - label: macos-arm64
-            os: macos-14
+            os: macos-15
             rustflags: "-C target-cpu=apple-m1"
     steps:
       - name: Checkout repository
