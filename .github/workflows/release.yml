@@ -373,7 +373,7 @@ jobs:
           TAG="${{ needs.check-version.outputs.release_tag }}"
           VER="${{ needs.check-version.outputs.release_ver }}"
           python3 - "$TAG" "$VER" <<'PY'
-          import pathlib, re, subprocess, sys
+          import pathlib, re, subprocess, sys, textwrap
           tag, ver = sys.argv[1], sys.argv[2]
           cl = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
           pat = re.compile(rf"^##\s+\[{re.escape(ver)}\](?:\s|$)", re.MULTILINE)
@@ -394,23 +394,23 @@ jobs:
           except Exception:
               pass
           compare = f"https://github.com/Inectha/Shamata-NNUE/compare/{prev}...{tag}" if prev else f"https://github.com/Inectha/Shamata-NNUE/commits/{tag}"
-          notes = f"""{body}
+          footer = textwrap.dedent(f"""\
 
-### Downloads
-| Package | Target CPU | Best For |
-| :--- | :--- | :--- |
-| `Shamata-NNUE-{ver}-Windows-x64-avx2.zip` | `x86-64-v3` (AVX2) | Most modern Windows PCs (**recommended**) |
-| `Shamata-NNUE-{ver}-Windows-x64-avx512.zip` | `x86-64-v4` (AVX-512BW) | Zen 4 / Ice Lake+ desktops |
-| `Shamata-NNUE-{ver}-Windows-x64-v2.zip` | `x86-64-v2` (SSE4.1) | Older Windows PCs & GUI compatibility (runtime AVX2 dispatch) |
-| `Shamata-NNUE-{ver}-Linux-x64-{{v2,avx2,avx512}}.tar.gz` | `x86-64` Linux | Linux GUIs, CCRL, OpenBench & Lichess bots |
-| `Shamata-NNUE-{ver}-Linux-arm64-neon.tar.gz` | `ARM64 NEON` | ARM servers, SBCs & Raspberry Pi 4+ |
-| `Shamata-NNUE-{ver}-macOS-arm64-neon.tar.gz` | `Apple Silicon NEON` | Apple M1/M2/M3/M4 Macs |
+              ### Downloads
+              | Package | Target CPU | Best For |
+              | :--- | :--- | :--- |
+              | `Shamata-NNUE-{ver}-Windows-x64-avx2.zip` | `x86-64-v3` (AVX2) | Most modern Windows PCs (**recommended**) |
+              | `Shamata-NNUE-{ver}-Windows-x64-avx512.zip` | `x86-64-v4` (AVX-512BW) | Zen 4 / Ice Lake+ desktops |
+              | `Shamata-NNUE-{ver}-Windows-x64-v2.zip` | `x86-64-v2` (SSE4.1) | Older Windows PCs & GUI compatibility (runtime AVX2 dispatch) |
+              | `Shamata-NNUE-{ver}-Linux-x64-{{v2,avx2,avx512}}.tar.gz` | `x86-64` Linux | Linux GUIs, CCRL, OpenBench & Lichess bots |
+              | `Shamata-NNUE-{ver}-Linux-arm64-neon.tar.gz` | `ARM64 NEON` | ARM servers, SBCs & Raspberry Pi 4+ |
+              | `Shamata-NNUE-{ver}-macOS-arm64-neon.tar.gz` | `Apple Silicon NEON` | Apple M1/M2/M3/M4 Macs |
 
-All archives include the embedded **`gen13_v2.nnue`** network (no extra files required). Verify integrity with `SHA256SUMS.txt` and inspect supply-chain metadata in `sbom.spdx.json`.
+              All archives include the embedded **`gen13_v2.nnue`** network (no extra files required). Verify integrity with `SHA256SUMS.txt` and inspect supply-chain metadata in `sbom.spdx.json`.
 
-**Full Changelog**: {compare}
-"""
-          pathlib.Path("RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
+              **Full Changelog**: {compare}
+          """)
+          pathlib.Path("RELEASE_NOTES.md").write_text(body + "\n" + footer, encoding="utf-8")
           PY
 
       - name: Create or update GitHub Release
