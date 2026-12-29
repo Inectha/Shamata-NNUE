@@ -15,7 +15,7 @@ Thank you for your interest in contributing to **Shamata NNUE**! This project fo
    - Keep `TelemetryLog` defaulting to `<empty>` so parallel `fastchess` runs remain lock-free.
 
 3. **Never Commit Secrets or Large Training Artifacts**
-   - Never commit `lichess.local.toml`, `.env`, API tokens, `*.pgn`, `tools/openings.epd`, or unapproved large `*.nnue` files (only `nets/bootstrap.nnue`, `nets/gen9_p26.nnue`, and `nets/gen11_c768.nnue` are tracked for compile-time embedding and reference).
+   - Never commit `lichess.local.toml`, `.env`, API tokens, `*.pgn`, `tools/openings.epd`, or unapproved large `*.nnue` files (only tracked reference networks such as `nets/bootstrap.nnue`, `nets/gen9_p26.nnue`, `nets/gen11_c768.nnue`, and `nets/gen13_v2.nnue` are permitted).
 
 ## Local Quality Gate
 
@@ -35,13 +35,13 @@ This checks:
 
 ## Versioning & Release Candidates
 
-- Version bumps follow **Semantic Versioning** (`MAJOR.MINOR.PATCH` and pre-releases like `0.2.0-rc.1`).
+- Version bumps follow **Semantic Versioning** (`MAJOR.MINOR.PATCH` and pre-releases like `1.0.1-rc.1`).
 - Use the helper script to bump `Cargo.toml`, verify `Cargo.lock`, commit, and tag:
   ```powershell
-  powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.1-rc.1
+  powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 1.0.1-rc.1
   ```
 - Pushing a version bump to `main` automatically runs CI and uploads build artifacts.
-- Pushing a tag matching `v*` (e.g. `v0.2.1-rc.1` or `v0.2.1`) automatically builds release binaries (**Windows x64 portable**, **Windows x64 AVX2/v3**, **Linux x64**), generates SHA-256 checksums, and publishes a **GitHub Pre-release** (for `-rc`, `-alpha`, `-beta`) or **GitHub Release**.
+- Pushing a tag matching `v*` (e.g. `v1.0.1-rc.1` or `v1.0.1`) automatically builds release binaries (**Windows x64 `v2`/`avx2`/`avx512`**, **Linux `x64`/`arm64-neon`**, **macOS `arm64-neon`**), generates SHA-256 checksums + SPDX SBOM, and publishes a **GitHub Pre-release** (for `-rc`, `-alpha`, `-beta`) or **GitHub Release**.
 
 ## Living Documentation
 

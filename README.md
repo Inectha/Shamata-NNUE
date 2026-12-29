@@ -23,7 +23,7 @@
 
 **Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and self-trained **SHNN v2 (`gen13_v2`)** NNUE evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
 
-> **Just want to play, analyze games, or train openings?** Download **[Shamata Chess Studio](https://github.com/Inectha/Shamata)** — this engine is already bundled and ready to use out of the box. See also the **[v1.0.0 Product Hub](https://inectha.github.io/Shamata-NNUE/)**.
+> **Just want to play, analyze games, or train openings?** Download **[Shamata](https://github.com/Inectha/Shamata-GUI)** — this engine is already bundled and ready to use out of the box. See also the **[v1.0.0 Product Hub](https://inectha.github.io/Shamata-NNUE/)**.
 
 It runs two complementary modes on top of a single high-speed search core:
 
@@ -51,7 +51,7 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 ### Installing in a Chess GUI
 
 1. Download and extract the archive matching your OS/CPU.
-2. Open your UCI chess GUI (**[Shamata Chess Studio](https://github.com/Inectha/Shamata-GUI)**, **En Croissant**, **Arena**, **Lucas Chess**, **ChessBase**, or **Cute Chess**).
+2. Open your UCI chess GUI (**[Shamata](https://github.com/Inectha/Shamata-GUI)**, **En Croissant**, **Arena**, **Lucas Chess**, **ChessBase**, or **Cute Chess**).
 3. Add **`shamata.exe`** (or `./shamata` on Linux) as a UCI engine.
 4. By default `EvalFile = <embedded>` uses the compile-time embedded **`gen13_v2.nnue`** (`58.37M` multi-gen RL dataset, `SHNN` v2 `HalfKAv2-hm`) network, so the engine plays at full strength immediately out of the box with no external files required. Point `EvalFile` to any compatible `SHNN` v1/v2 `.nnue` network to experiment with alternate nets.
 5. *(Optional)* Enable `OwnBook = true` with `BookFile` pointing to a Polyglot `.bin` book, and point `SyzygyPath` to your 3/4/5-piece `.rtbw`/`.rtbz` tablebase directory.
@@ -60,7 +60,7 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 
 ## 100% Original &amp; Reproducible
 
-Every line of Rust search code, self-play data generation (`gen1 → gen11`), and NNUE training script in **Shamata NNUE** is 100% original work — zero copied engines and zero third-party neural-network weights. The full pipeline (`datagen`, `train_nnue`, `tools/train_gpu.py`) and benchmark/SPRT logs live in this repository for full transparency and future CCRL/CEGT verification (see [`Docs/ORIGINALITY.md`](Docs/ORIGINALITY.md)).
+Every line of Rust search code, self-play data generation (`gen1 → gen13_v2`), and NNUE training script in **Shamata NNUE** is 100% original work — zero copied engines and zero third-party neural-network weights. The full pipeline (`datagen`, `train_nnue`, `tools/train_gpu.py`) and benchmark/SPRT logs live in this repository for full transparency and future CCRL/CEGT verification (see [`Docs/ORIGINALITY.md`](Docs/ORIGINALITY.md)).
 
 ---
 
@@ -207,7 +207,7 @@ cargo build --release --features lichess
 powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action audit
 
 # Run a fastchess SPRT test (requires fastchess & openings book)
-powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action sprt -Concurrency 4 -EvalFile nets\gen11_c768.nnue
+powershell -ExecutionPolicy Bypass -File .\tools\dev.ps1 -Action sprt -Concurrency 4 -EvalFile nets\gen13_v2.nnue
 ```
 
 ---
@@ -220,9 +220,9 @@ Every push, pull request, version bump, and release tag is automated with GitHub
 - **Automatic Build on Version Bump ([`.github/workflows/release.yml`](.github/workflows/release.yml)):**
   - Whenever `Cargo.toml`'s `version` changes on `main`, a full multi-platform release build runs automatically and uploads distributable artifacts (and creates/updates a matching pre-release or release for that version!).
   - Pushing a SemVer tag matching `v*` triggers the full release pipeline:
-    - **`v0.1.0-rc.1`**, **`v0.2.0-beta.1`**, **`v0.2.0-alpha.1`** → published as a **GitHub Pre-release (Release Candidate)**
-    - **`v0.1.0`**, **`v0.2.0`** → published as a **Latest Stable GitHub Release**
-  - Builds **Windows x64 portable**, **Windows x64 AVX2/v3**, **Linux x64**, generates **`SHA256SUMS.txt`**, and writes automatic release notes.
+    - **`v1.0.1-rc.1`**, **`v1.1.0-beta.1`**, **`v1.1.0-alpha.1`** → published as a **GitHub Pre-release (Release Candidate)**
+    - **`v1.0.0`**, **`v1.0.1`** → published as a **Latest Stable GitHub Release**
+  - Builds **Windows x64 (`v2` / `avx2` / `avx512`)**, **Linux (`x64` / `arm64-neon`)**, and **macOS (`arm64-neon`)**, generates **`SHA256SUMS.txt`** + **`sbom.spdx.json`**, and writes automatic release notes.
 - **Shamata App Auto-Sync ([`.github/workflows/notify-shamata-app.yml`](.github/workflows/notify-shamata-app.yml)):** Dispatches `repository_dispatch` (`engine-updated`) to [`Inectha/Shamata-GUI`](https://github.com/Inectha/Shamata-GUI) on every `v*` tag push (requires `SHAMATA_APP_DISPATCH_TOKEN` secret with `repo` scope).
 
 ### Bumping a Version Locally
@@ -231,10 +231,10 @@ Use the included helper script:
 
 ```powershell
 # Create a Release Candidate bump (updates Cargo.toml, verifies Cargo.lock, commits & tags)
-powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.1-rc.1
+powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 1.0.1-rc.1
 
 # Or promote to a stable release and push immediately
-powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.1 -Push
+powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 1.0.1 -Push
 ```
 
 ---
@@ -245,11 +245,12 @@ powershell -ExecutionPolicy Bypass -File .\tools\bump_version.ps1 -Version 0.2.1
 Shamata-NNUE/
 ├── assets/                 # Logo emblem & Windows application icon (.ico)
 ├── nets/
-│   ├── gen11_c768.nnue     # Compile-time embedded default network (SHNN v1, 20.28M RL)
+│   ├── gen13_v2.nnue       # Compile-time embedded default network (SHNN v2, 58.37M RL)
+│   ├── gen11_c768.nnue     # Previous 0.2.x reference network
 │   ├── gen9_p26.nnue       # Previous 0.1.0 reference network
 │   └── bootstrap.nnue      # Deterministic reference bootstrap network
 ├── src/
-│   ├── nnue/               # Accumulator stack, SHNN v1 loader, AVX2 & scalar SIMD
+│   ├── nnue/               # Accumulator stack, SHNN v1/v2/v3 loader, AVX2/AVX-512/NEON/scalar SIMD
 │   ├── bin/                # datagen, train_nnue, export_lichess, shamata_lichess
 │   ├── search.rs           # PVS, Lazy SMP, LMR, CorrHist, pruning
 │   ├── movegen.rs          # Plain Magic Bitboards & legal move generation
@@ -266,7 +267,7 @@ Shamata-NNUE/
 
 - [`Docs/CONCEPT.md`](Docs/CONCEPT.md) — Concept, architecture, and vision compass
 - [`Docs/ROADMAP.md`](Docs/ROADMAP.md) — Phase progress and exit criteria
-- [`Docs/NNUE_SPEC.md`](Docs/NNUE_SPEC.md) — `SHNN` v1 binary format & quantization contract
+- [`Docs/NNUE_SPEC.md`](Docs/NNUE_SPEC.md) — `SHNN` v1/v2/v3 binary format & quantization contract
 - [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md) — Canonical 32-FEN `bench 9 1` history
 - [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md) — Complete `fastchess` match & SPRT log
 - [`Docs/DEV_LOG.md`](Docs/DEV_LOG.md) — Chronological engineering decisions

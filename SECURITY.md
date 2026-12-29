@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| `0.2.x` (and active `-rc` builds) | :white_check_mark: |
-| `0.1.x` | :x: |
+| `1.0.x` (and active `-rc` builds) | :white_check_mark: |
+| `0.x` | :x: |
 
 ## Reporting a Vulnerability
 

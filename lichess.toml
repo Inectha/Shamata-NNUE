@@ -63,15 +63,15 @@ accept_rated = true
 accept_casual = true
 accept_casual_bots = false   # Keep casual open for human sparring; block unrated BOT mismatches
 accept_humans = true
-accept_bots = true
+accept_bots = true           # Accept rated BOT challenges for active Elo climbing
 max_concurrent_casual_games = 2 # Parallel casual sparring slots (1..=4); Rated stays strictly 1 exclusive game
 max_challenger_rating = 0    # Optional static Elo cap (0 = disabled)
 max_rating_diff = 200        # Dynamic cap: decline BOTs outside +/-200 Elo and humans >+200 above ShamataBot (0 = off)
 
-# Proactive Auto-Matchmaker: enabled to challenge online bots within +/- Elo range when idle
+# Proactive Auto-Matchmaker: tuned for Blitz Elo climbing (increment TCs, fast turnaround, safe rating band)
 auto_challenge_bots = true
-auto_challenge_idle_sec = 20                     # Seconds idle before looking for an opponent
-auto_challenge_interval_sec = 35                 # Minimum seconds between outgoing challenge attempts
+auto_challenge_idle_sec = 12                     # Seconds idle before looking for an opponent
+auto_challenge_interval_sec = 25                 # Minimum seconds between outgoing challenge attempts
 auto_challenge_rating_range = 150                # Target bots within +/- Elo of ShamataBot (hard-capped at max_rating_diff)
 auto_challenge_rated = true                      # Send rated challenges
 auto_challenge_time_controls = ["180+2", "300+3"] # Cycles 3+2 (180+2) and 5+3 (300+3) Blitz (seconds+increment)
@@ -80,7 +80,7 @@ auto_challenge_time_controls = ["180+2", "300+3"] # Cycles 3+2 (180+2) and 5+3 (
 # GM Etiquette & Chat
 # ------------------------------------------------------------------------------
 greeting = true
-greeting_message = "Hello! I'm Shamata NNUE {version} — Rust NNUE engine ({mode} mode, GM sparring). Good luck & have fun!"
+greeting_message = "Hi! Good luck & have fun — in Casual I adapt to your rating with natural pacing, and in Rated I play full HumanGM strength ({version}, {mode})!"
 
 abort_unstarted_sec = 45     # Auto-abort if opponent hasn't made their first move within 45s
 draw_accept_min_move = 20    # Consider draw offers starting from move 20
