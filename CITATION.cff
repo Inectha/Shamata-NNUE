@@ -5,7 +5,7 @@ type: software
 authors:
   - alias: Inectha
 repository-code: "https://github.com/Inectha/Shamata-NNUE"
-url: "https://github.com/Inectha/Shamata"
+url: "https://inectha.github.io/Shamata-NNUE/"
 license: GPL-3.0-only
 version: "1.0.0"
 date-released: "2026-12-28"

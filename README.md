@@ -46,7 +46,7 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 | **`Shamata-NNUE-<ver>-macOS-arm64-neon.tar.gz`** | `Apple Silicon NEON` | Apple M1 / M2 / M3 / M4 Macs |
 | **`SHA256SUMS.txt` & `sbom.spdx.json`** | All packages | Checksum & SPDX supply-chain verification |
 
-*Not sure which Windows package to pick? Choose **`avx2`** for almost any PC from the last 10 years, or the portable **`x64`** build for older hardware.*
+*Not sure which Windows package to pick? Choose **`avx2`** for almost any PC from the last 10 years, or the portable **`Windows-x64-v2`** build for older hardware.*
 
 ### Installing in a Chess GUI
 
@@ -155,6 +155,10 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | `Style` | `combo` | `Balanced` | `Balanced`, `Attack`, `Defense`, `Practical` | Playing style bias in `HumanMode` |
 | `SparringFocus` | `combo` | `Normal` | `Normal`, `TestDefense`, `TestEndgame`, `TestTactics` | Targeted sparring mode |
 | `TimePressure` | `spin` | `0` | `0 – 100` | `0` = automatic clock mapping from `wtime`/`btime` |
+| `DynamicContempt` | `spin` | `0` | `-100 – 100` | Practical contempt bias in `HumanMode` (`0` in Objective mode) |
+| `HumanPacing` | `check` | `false` | `true / false` | Natural human-like pacing delay during casual/sparring play |
+| `MoveOverhead` | `spin` | `30` | `0 – 5000` | Safety time buffer in milliseconds (alias: `Move Overhead`) |
+| `UCI_Chess960` | `check` | `false` | `true / false` | Enable Chess960 / Freestyle Chess castling (`K×R` wire format) |
 
 ---
 
@@ -272,7 +276,7 @@ Shamata-NNUE/
 - [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md) — Complete `fastchess` match & SPRT log
 - [`Docs/DEV_LOG.md`](Docs/DEV_LOG.md) — Chronological engineering decisions
 - [`Docs/ORIGINALITY.md`](Docs/ORIGINALITY.md) — `100%` originality & pure-RL training lineage dossier (CCRL/CEGT)
-- [`docs/index.html`](docs/index.html) — GitHub Pages product hub (*10-sec Tryout → 60-sec Install*)
+- [`Docs/index.html`](Docs/index.html) — GitHub Pages product hub (*10-sec Tryout → 60-sec Install*)
 - [`CHANGELOG.md`](CHANGELOG.md) — Versioned release notes
 
 ---
