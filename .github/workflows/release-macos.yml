@@ -1,0 +1,194 @@
+name: Release macOS ARM64 (Auto-Retry)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    # Unattended hourly retry while the latest release is missing macOS-arm64-neon.tar.gz
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag override (blank = latest published release)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nnue-release-macos
+  cancel-in-progress: false
+
+jobs:
+  check-pending:
+    name: Check if macOS ARM64 binary is still needed
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      tag: ${{ steps.check.outputs.tag }}
+      ver: ${{ steps.check.outputs.ver }}
+    steps:
+      - name: Check latest release for macOS-arm64-neon.tar.gz
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          elif [ "${EVENT_NAME}" = "push" ] && [[ "${REF_NAME}" == v* ]]; then
+            TAG="${REF_NAME}"
+          else
+            TAG=$(gh release view --repo "${REPO}" --json tagName --jq '.tagName' 2>/dev/null || echo "")
+          fi
+
+          if [ -z "${TAG}" ]; then
+            echo "No published release found yet; skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "ver=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+
+          if [ "${EVENT_NAME}" = "push" ]; then
+            echo "Tag push for ${TAG}; scheduling macOS ARM64 build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          HAS_MAC=$(gh release view "${TAG}" --repo "${REPO}" --json assets --jq '[.assets[].name | select(endswith("-macOS-arm64-neon.tar.gz"))] | length' 2>/dev/null || echo "0")
+          if [ "${HAS_MAC}" -gt 0 ]; then
+            echo "${TAG} already includes macOS-arm64-neon.tar.gz; nothing to retry."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "${TAG} is missing macOS-arm64-neon.tar.gz; launching unattended macOS ARM64 build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-mac:
+    name: Build (macos-arm64-neon)
+    needs: [check-pending]
+    if: needs.check-pending.outputs.should_build == 'true'
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      TARGET_TAG: ${{ needs.check-pending.outputs.tag }}
+      TARGET_VER: ${{ needs.check-pending.outputs.ver }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TARGET_TAG }}
+          fetch-depth: 0
+
+      - name: Verify embedded NNUE checksum
+        shell: bash
+        run: bash tools/verify_or_fetch_net.sh
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-arm64-neon
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET_TRIPLE="aarch64-apple-darwin"
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="-C target-cpu=apple-m1"
+          cargo build --release --target "${TARGET_TRIPLE}" --bin shamata
+
+      - name: Smoke-test UCI handshake
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/aarch64-apple-darwin/release/shamata"
+          OUT="$(printf "uci\nisready\nquit\n" | "./$BIN")"
+          echo "$OUT" | grep -q "^id name Shamata NNUE "
+          echo "$OUT" | grep -q "^uciok$"
+          echo "$OUT" | grep -q "^readyok$"
+
+      - name: Package macOS archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${TARGET_VER}"
+          REL_DIR="target/aarch64-apple-darwin/release"
+          DIST="Shamata-NNUE-${VER}-macOS-arm64-neon"
+          mkdir -p "${DIST}/Docs"
+          cp "${REL_DIR}/shamata" "${DIST}/shamata-${VER}"
+          cp "${REL_DIR}/shamata" "${DIST}/shamata"
+          chmod +x "${DIST}/shamata-${VER}" "${DIST}/shamata"
+          cp README.md CHANGELOG.md LICENSE "${DIST}/"
+          cp nets/LICENSE-NNUE.md "${DIST}/LICENSE-NNUE.md"
+          cp Docs/NNUE_SPEC.md Docs/ORIGINALITY.md "${DIST}/Docs/"
+          OUT_FILE="${DIST}.tar.gz"
+          tar -czf "${OUT_FILE}" "${DIST}"
+          echo "ASSET_FILE=${OUT_FILE}" >> "$GITHUB_ENV"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64-neon
+          path: ${{ env.ASSET_FILE }}
+          if-no-files-found: error
+
+  attach-mac:
+    name: Attach macOS Asset & Refresh SHA256SUMS.txt
+    needs: [check-pending, build-mac]
+    if: needs.build-mac.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TARGET_TAG: ${{ needs.check-pending.outputs.tag }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64-neon
+          path: dist-mac
+
+      - name: Attest build provenance (macOS)
+        uses: actions/attest-build-provenance@v4
+        continue-on-error: true
+        with:
+          subject-path: "dist-mac/Shamata-NNUE-*"
+
+      - name: Upload macOS asset & regenerate complete SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 20); do
+            if gh release view "${TARGET_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+              break
+            fi
+            echo "Waiting for ${TARGET_TAG} release from Windows+Linux workflow (${i}/20)..."
+            sleep 30
+          done
+
+          gh release upload "${TARGET_TAG}" --repo "${REPO}" --clobber dist-mac/Shamata-NNUE-*
+
+          mkdir -p dist-all
+          gh release download "${TARGET_TAG}" --repo "${REPO}" --pattern 'Shamata-NNUE-*' --dir dist-all --clobber
+          gh release download "${TARGET_TAG}" --repo "${REPO}" --pattern 'sbom.spdx.json' --dir dist-all --clobber || true
+          (cd dist-all && sha256sum Shamata-NNUE-* $( [ -f sbom.spdx.json ] && echo sbom.spdx.json ) > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release upload "${TARGET_TAG}" --repo "${REPO}" --clobber dist-all/SHA256SUMS.txt
