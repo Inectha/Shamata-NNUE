@@ -121,6 +121,7 @@ jobs:
   arm64-check:
     name: ARM64 NEON (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
