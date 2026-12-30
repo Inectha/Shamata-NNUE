@@ -16,6 +16,7 @@
   <img src="https://img.shields.io/badge/Rust-2021%20Edition-8B6F47?style=flat-square&labelColor=2C2824&logo=rust&logoColor=FAF7F1" alt="Rust 2021" />
   <img src="https://img.shields.io/badge/NNUE-gen13__v2%20%7C%20SHNN%20v2-C99A5B?style=flat-square&labelColor=2C2824" alt="NNUE gen13_v2 SHNN v2" />
   <img src="https://img.shields.io/badge/Protocol-UCI-4E7A5B?style=flat-square&labelColor=2C2824" alt="UCI Protocol" />
+  <a href="https://lichess.org/@/ShamataBot"><img src="https://img.shields.io/badge/Lichess-ShamataBot-4E7A5B?style=flat-square&labelColor=2C2824&logo=lichess&logoColor=FAF7F1" alt="ShamataBot on Lichess" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2C2824?style=flat-square&labelColor=2C2824&color=8B6F47" alt="License: GPL-3.0" /></a>
 </p>
 
@@ -23,7 +24,7 @@
 
 **Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and self-trained **SHNN v2 (`gen13_v2`)** NNUE evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
 
-> **Just want to play, analyze games, or train openings?** Download **[Shamata](https://github.com/Inectha/Shamata-GUI)** — this engine is already bundled and ready to use out of the box. See also the **[v1.0.0 Product Hub](https://inectha.github.io/Shamata-NNUE/)**.
+> **Just want to play, analyze games, or train openings?** Download **[Shamata](https://github.com/Inectha/Shamata-GUI)** — this engine is already bundled and ready to use out of the box. See also the **[v1.0.0 Product Hub](https://inectha.github.io/Shamata-NNUE/)**, or **challenge [`@ShamataBot`](https://lichess.org/@/ShamataBot) on Lichess** *(when online — see its live rating and game history anytime)*.
 
 It runs two complementary modes on top of a single high-speed search core:
 
@@ -163,6 +164,8 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 ---
 
 ## Native Lichess Bot (`shamata_lichess`)
+
+**Play live & track ratings:** Challenge **[`@ShamataBot` on Lichess](https://lichess.org/@/ShamataBot)** when online, or browse its rated BOT games and rating curve anytime. *(The bot runs interactively from local hardware, so it isn't online 24/7.)*
 
 Shamata NNUE includes an optional native Lichess Bot binary built with `--features lichess`. It supports automatic mode switching (`HumanGM` vs humans, `Objective` vs `BOT` accounts), local + cloud 7-piece Syzygy tablebases, and persistent JSONL telemetry.
 
