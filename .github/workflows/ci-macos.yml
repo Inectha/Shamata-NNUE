@@ -1,0 +1,82 @@
+name: CI (macOS ARM64)
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      attempt:
+        description: 'Auto-retry attempt counter'
+        required: false
+        default: '1'
+  schedule:
+    # Weekly non-blocking smoke test (avoids macos-15 runner-queue outages turning main CI red)
+    - cron: '17 4 * * 1'
+
+concurrency:
+  group: nnue-ci-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-arm64-check:
+    name: ARM64 NEON (macos-arm64)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify embedded NNUE checksum
+        run: bash tools/verify_or_fetch_net.sh
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-arm64
+
+      - name: Test NEON parity & release build
+        env:
+          RUSTFLAGS: "-C target-cpu=apple-m1"
+        run: |
+          cargo test --release --lib
+          cargo build --release --bin shamata
+          printf "uci\nisready\nquit\n" | ./target/release/shamata | grep -q "simd=neon"
+
+  retry-on-queue-timeout:
+    name: Auto-Retry on Runner Queue Timeout
+    needs: [macos-arm64-check]
+    if: failure() && needs.macos-arm64-check.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      REF_NAME: ${{ github.ref_name }}
+      ATTEMPT: ${{ inputs.attempt || '1' }}
+      MAX_ATTEMPTS: '20'
+    steps:
+      - name: Check if failure was runner acquisition and re-queue immediately
+        run: |
+          set -euo pipefail
+          STEP_COUNT=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs" --jq '[.jobs[] | select(.name == "ARM64 NEON (macos-arm64)") | (.steps // []) | length] | max // 0')
+          echo "macos-arm64 completed/started step count: ${STEP_COUNT}"
+          if [ "${STEP_COUNT}" -gt 0 ]; then
+            echo "Job actually started on a runner (real build/test failure). Not auto-retrying."
+            exit 0
+          fi
+          NEXT_ATTEMPT=$((ATTEMPT + 1))
+          if [ "${NEXT_ATTEMPT}" -gt "${MAX_ATTEMPTS}" ]; then
+            echo "Reached max immediate auto-retry attempts (${MAX_ATTEMPTS}). Stopping."
+            exit 0
+          fi
+          echo "Runner was never acquired (capacity timeout). Re-queueing immediately (attempt ${NEXT_ATTEMPT}/${MAX_ATTEMPTS})..."
+          gh workflow run ci-macos.yml --repo "${REPO}" --ref "${REF_NAME}" -f attempt="${NEXT_ATTEMPT}"

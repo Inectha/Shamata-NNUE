@@ -119,19 +119,8 @@ jobs:
           printf "uci\nisready\nquit\n" | ./target/release/shamata | grep -q "^uciok$"
 
   arm64-check:
-    name: ARM64 NEON (${{ matrix.label }})
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: linux-arm64
-            os: ubuntu-24.04-arm
-            rustflags: "-C target-cpu=generic"
-          - label: macos-arm64
-            os: macos-15
-            rustflags: "-C target-cpu=apple-m1"
+    name: ARM64 NEON (linux-arm64)
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -145,11 +134,11 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.label }}
+          key: linux-arm64
 
       - name: Test NEON parity & release build
         env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
+          RUSTFLAGS: "-C target-cpu=generic"
         run: |
           cargo test --release --lib
           cargo build --release --bin shamata

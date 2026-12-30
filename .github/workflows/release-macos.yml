@@ -13,6 +13,10 @@ on:
         description: 'Release tag override (blank = latest published release)'
         required: false
         default: ''
+      attempt:
+        description: 'Auto-retry attempt counter'
+        required: false
+        default: '1'
 
 permissions:
   contents: read
@@ -192,3 +196,36 @@ jobs:
           gh release download "${TARGET_TAG}" --repo "${REPO}" --pattern 'sbom.spdx.json' --dir dist-all --clobber || true
           (cd dist-all && sha256sum Shamata-NNUE-* $( [ -f sbom.spdx.json ] && echo sbom.spdx.json ) > SHA256SUMS.txt && cat SHA256SUMS.txt)
           gh release upload "${TARGET_TAG}" --repo "${REPO}" --clobber dist-all/SHA256SUMS.txt
+
+  retry-on-queue-timeout:
+    name: Auto-Retry on Runner Queue Timeout
+    needs: [check-pending, build-mac]
+    if: failure() && needs.build-mac.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      TARGET_TAG: ${{ needs.check-pending.outputs.tag }}
+      ATTEMPT: ${{ inputs.attempt || '1' }}
+      MAX_ATTEMPTS: '20'
+    steps:
+      - name: Check if failure was runner acquisition and re-queue immediately
+        run: |
+          set -euo pipefail
+          STEP_COUNT=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs" --jq '[.jobs[] | select(.name == "Build (macos-arm64-neon)") | (.steps // []) | length] | max // 0')
+          echo "build-mac step count: ${STEP_COUNT}"
+          if [ "${STEP_COUNT}" -gt 0 ]; then
+            echo "Build actually started on a runner (real build/test failure). Not auto-retrying immediately."
+            exit 0
+          fi
+          NEXT_ATTEMPT=$((ATTEMPT + 1))
+          if [ "${NEXT_ATTEMPT}" -gt "${MAX_ATTEMPTS}" ]; then
+            echo "Reached max immediate auto-retry attempts (${MAX_ATTEMPTS}). Hourly cron will continue."
+            exit 0
+          fi
+          echo "Runner was never acquired (capacity timeout). Re-queueing immediately (attempt ${NEXT_ATTEMPT}/${MAX_ATTEMPTS})..."
+          gh workflow run release-macos.yml --repo "${REPO}" --ref main -f tag="${TARGET_TAG}" -f attempt="${NEXT_ATTEMPT}"
