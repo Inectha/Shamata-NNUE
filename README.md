@@ -20,6 +20,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2C2824?style=flat-square&labelColor=2C2824&color=8B6F47" alt="License: GPL-3.0" /></a>
 </p>
 
+<p align="center">
+  <a href="https://inectha.github.io/Shamata-NNUE/">
+    <img src="https://img.shields.io/badge/Product_Hub_%26_Highlight_Games-Open_Landing_Page-C99A5B?style=for-the-badge&labelColor=2C2824&logo=chessdotcom&logoColor=FAF7F1" alt="Open Shamata NNUE Product Hub &amp; Highlight Games" />
+  </a>
+</p>
+
 ---
 
 **Shamata NNUE** is written from scratch in **Rust** (bootstrapped from our own classical HCE `0.20.0`, then 100% pure self-play RL from `gen11` onward — zero external engines or third-party weights).
