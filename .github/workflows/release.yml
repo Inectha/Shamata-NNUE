@@ -231,7 +231,11 @@ jobs:
             BASE_FEAT="--features avx512"
           fi
           if [ "${{ matrix.use_pgo }}" = "true" ]; then
-            PGO_DIR="$(pwd)/pgo-data"
+            if [ "${RUNNER_OS:-}" = "Windows" ]; then
+              PGO_DIR="$(pwd -W)/pgo-data"
+            else
+              PGO_DIR="$(pwd)/pgo-data"
+            fi
             rm -rf "${PGO_DIR}"
             mkdir -p "${PGO_DIR}"
             export "CARGO_TARGET_${UPPER_TRIPLE}_RUSTFLAGS=${{ matrix.rustflags }} -C profile-generate=${PGO_DIR}"
