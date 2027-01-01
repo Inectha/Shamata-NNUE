@@ -3,18 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';" />
-  <title>Shamata NNUE v1.0.0 — Original Rust Chess Engine &amp; Self-Play NNUE</title>
-  <meta name="description" content="100% original Rust UCI &amp; Chess960 chess engine with self-trained SHNN v2 NNUE (58.37M pure-RL positions), practical HumanGM sparring, Dual WDL odds, and native Lichess bot." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none';" />
+  <title>Shamata NNUE v1.1.0 — Dynamic Fighting Chess · From-Scratch Rust NNUE</title>
+  <meta name="description" content="Shamata NNUE v1.1.0: from-scratch Rust UCI &amp; Chess960 chess engine with self-taught SHNN v2 NNUE (58.37M active pure-RL positions, 101.35M corpus), practical HumanGM sparring, and interactive highlight games." />
   <link rel="icon" type="image/png" href="./shamata-nnue-logo.png" />
-  <meta property="og:title" content="Shamata NNUE v1.0.0 — See the Best Move and the Human Move" />
-  <meta property="og:description" content="Original GPL-3.0 Rust UCI chess engine with self-trained NNUE evaluation, practical HumanGM play, and Chess960 support." />
+  <meta property="og:title" content="Shamata NNUE v1.1.0 — Dynamic, Positional Fighting Chess" />
+  <meta property="og:description" content="From-scratch Rust, 100% original self-taught NNUE. Human-aware &amp; explainable chess engine with practical HumanGM play and Chess960 support." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://inectha.github.io/Shamata-NNUE/" />
   <meta property="og:image" content="https://inectha.github.io/Shamata-NNUE/shamata-nnue-logo.png" />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="Shamata NNUE v1.0.0 — Original Rust Chess Engine" />
-  <meta name="twitter:description" content="100% original Rust UCI &amp; Chess960 chess engine with embedded SHNN v2 NNUE and practical HumanGM play." />
+  <meta name="twitter:title" content="Shamata NNUE v1.1.0 — From-Scratch Rust NNUE" />
+  <meta name="twitter:description" content="Dynamic, positional fighting chess. From-scratch Rust, self-taught NNUE, human-aware &amp; explainable." />
   <meta name="twitter:image" content="https://inectha.github.io/Shamata-NNUE/shamata-nnue-logo.png" />
   <style>
     :root {
@@ -39,166 +39,90 @@
       line-height: 1.55;
       color-scheme: dark;
     }
-    .wrap { max-width: 1020px; margin: 0 auto; padding: 0 22px; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 22px; }
     header {
       border-bottom: 1px solid var(--border);
-      padding: 52px 0 42px;
+      padding: 48px 0 38px;
       background: radial-gradient(circle at 18% 0%, #2c251c 0%, var(--bg) 60%);
     }
-    .brand-row {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-    .brand-seal {
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-    }
-    .eyebrow {
-      font-size: 11.5px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--accent);
-    }
-    h1 {
-      margin: 0;
-      font-family: "Cormorant Garamond", Georgia, "Times New Roman", serif;
-      font-size: clamp(44px, 5vw, 60px);
-      font-weight: 600;
-      line-height: 1.02;
-      letter-spacing: -0.01em;
-    }
-    .subtitle {
-      margin: 10px 0 12px;
-      font-size: 20px;
-      color: #f3eadc;
-    }
-    .lead {
-      color: var(--muted);
-      font-size: 15px;
-      max-width: 700px;
-      margin: 0 0 24px;
-    }
+    .brand-row { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .brand-seal { border-radius: 6px; border: 1px solid var(--border-strong); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45); }
+    .eyebrow { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); }
+    h1 { margin: 0; font-family: "Cormorant Garamond", Georgia, "Times New Roman", serif; font-size: clamp(44px, 5vw, 60px); font-weight: 600; line-height: 1.02; letter-spacing: -0.01em; }
+    .slogan-row { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 14px 0 12px; font-size: 13.5px; color: #f3eadc; }
+    .slogan-row span strong { color: var(--accent); font-weight: 600; }
+    .lead { color: var(--muted); font-size: 15px; max-width: 740px; margin: 0 0 22px; }
     .cta-row { display: flex; flex-wrap: wrap; gap: 10px; }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      text-decoration: none;
-      padding: 9px 16px;
-      border-radius: 3px;
-      font-weight: 600;
-      font-size: 13.5px;
-      transition: background 90ms ease, border-color 90ms ease, color 90ms ease;
-    }
-    .btn-primary {
-      background: var(--accent);
-      color: #161514;
-      border: 1px solid var(--accent);
-    }
+    .btn { display: inline-flex; align-items: center; text-decoration: none; padding: 9px 15px; border-radius: 3px; font-weight: 600; font-size: 13px; cursor: pointer; transition: background 90ms ease, border-color 90ms ease, color 90ms ease; }
+    .btn-primary { background: var(--accent); color: #161514; border: 1px solid var(--accent); }
     .btn-primary:hover { background: var(--accent-hover); }
-    .btn-secondary {
-      border: 1px solid var(--border-strong);
-      color: var(--text);
-      background: var(--surface);
-    }
+    .btn-secondary { border: 1px solid var(--border-strong); color: var(--text); background: var(--surface); }
     .btn-secondary:hover { border-color: var(--accent); }
-    .btn-ghost {
-      border: 1px solid transparent;
-      color: var(--accent);
-      padding-inline: 10px;
-    }
+    .btn-ghost { border: 1px solid transparent; color: var(--accent); padding-inline: 10px; }
     .btn-ghost:hover { color: var(--accent-hover); }
-    main { padding: 34px 0 52px; display: grid; gap: 22px; }
-    section.panel {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      padding: 24px;
-    }
-    h2 {
-      margin: 0 0 14px;
-      font-family: "Cormorant Garamond", Georgia, serif;
-      font-size: 27px;
-      font-weight: 600;
-      letter-spacing: 0.01em;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 14px;
-    }
-    .card {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      padding: 16px 18px;
-    }
+    main { padding: 30px 0 52px; display: grid; gap: 22px; }
+    section.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 24px; }
+    h2 { margin: 0 0 14px; font-family: "Cormorant Garamond", Georgia, serif; font-size: 27px; font-weight: 600; letter-spacing: 0.01em; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+    .card { background: var(--bg); border: 1px solid var(--border); border-radius: 3px; padding: 16px 18px; }
     .card h3 { margin: 0 0 6px; font-size: 15px; color: var(--text); }
-    .card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+    .card p, .card li { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+    .card ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+    .badge { display: inline-block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 7px; border-radius: 2px; margin-bottom: 8px; border: 1px solid var(--border-strong); color: var(--accent); background: #262018; }
+    .badge-wip { color: var(--human); border-color: #355d75; background: #16242d; }
+    blockquote.press { margin: 0; padding: 16px 20px; background: #1b1815; border-left: 3px solid var(--accent); border-radius: 3px; color: #efe7da; font-size: 14.5px; font-style: italic; }
+    blockquote.press cite { display: block; margin-top: 8px; font-style: normal; font-size: 12.5px; color: var(--muted); }
     .table-wrap { overflow-x: auto; }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      overflow: hidden;
-    }
-    th, td {
-      padding: 10px 13px;
-      text-align: left;
-      border-bottom: 1px solid var(--border);
-      font-size: 13px;
-    }
-    th {
-      color: var(--accent);
-      background: #1b1917;
-      font-weight: 600;
-    }
+    table { width: 100%; border-collapse: collapse; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+    th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; }
+    th { color: var(--accent); background: #1b1917; font-weight: 600; }
     tr:last-child td { border-bottom: none; }
-    code {
-      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.88em;
-      background: #1b1917;
-      border: 1px solid var(--border);
-      padding: 1px 5px;
-      border-radius: 3px;
-      color: #f0e6d6;
-    }
-    .note {
-      background: #231e17;
-      border: 1px solid var(--border-strong);
-      border-left: 3px solid var(--accent);
-      border-radius: 3px;
-      padding: 12px 15px;
-      font-size: 13px;
-      color: var(--muted);
-      margin-top: 14px;
-    }
+    code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.87em; background: #1b1917; border: 1px solid var(--border); padding: 1px 5px; border-radius: 3px; color: #f0e6d6; }
+    pre.verify-cmd { margin: 10px 0 0; padding: 12px 14px; background: #141210; border: 1px solid var(--border); border-radius: 3px; overflow-x: auto; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #efe6d8; }
+    .note { background: #231e17; border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 3px; padding: 12px 15px; font-size: 13px; color: var(--muted); margin-top: 14px; }
+    .note-info { border-left-color: var(--human); background: #182026; }
     .note strong { color: var(--text); }
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 22px 0 36px;
-      color: var(--muted);
-      font-size: 13px;
-    }
-    .footer-inner {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 12px;
-    }
+    /* Interactive PGN Viewer */
+    .pv-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .pv-tab { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .pv-tab:hover { border-color: var(--accent); color: var(--text); }
+    .pv-tab.active { background: #2d251b; color: #f5ecdc; border-color: var(--accent); }
+    .pv-head { margin-bottom: 14px; }
+    .pv-title { margin: 0 0 4px; font-size: 17px; color: #f5ecdc; }
+    .pv-meta { font-size: 12px; color: var(--accent); margin-bottom: 4px; }
+    .pv-blurb { margin: 0; font-size: 13.5px; color: var(--muted); }
+    .pv-grid { display: grid; grid-template-columns: minmax(280px, 420px) 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 760px) { .pv-grid { grid-template-columns: 1fr; } }
+    .pv-board { width: 100%; height: auto; display: block; border: 1px solid var(--border-strong); border-radius: 3px; background: #141210; }
+    .pv-controls { display: flex; gap: 6px; margin-top: 10px; }
+    .pv-btn { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: 3px; padding: 7px 4px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .pv-btn:hover { border-color: var(--accent); }
+    .pv-btn-play { background: #2a2319; border-color: var(--accent); color: var(--accent); }
+    .pv-readout { margin-top: 9px; font-size: 12px; color: var(--muted); font-family: "JetBrains Mono", ui-monospace, monospace; }
+    .pv-chart-wrap { margin-top: 8px; }
+    .pv-chart { width: 100%; height: auto; display: block; border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
+    .pv-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 5px; font-size: 11.5px; color: var(--muted); }
+    .pv-leg-shamata { color: var(--accent); font-weight: 600; }
+    .pv-leg-berserk { color: var(--human); font-weight: 600; }
+    .pv-side-col { display: grid; gap: 10px; }
+    .pv-note { background: #191714; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 3px; padding: 9px 12px; font-size: 12.5px; color: #e8dfd1; min-height: 44px; }
+    .pv-moves { max-height: 360px; overflow-y: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; padding: 8px; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; }
+    .pv-mrow { display: grid; grid-template-columns: 38px 1fr 1fr; gap: 4px; align-items: center; padding: 1px 0; }
+    .pv-mnum { color: var(--muted); font-size: 11.5px; text-align: right; padding-right: 4px; }
+    .pv-mempty { color: #5c5347; padding-left: 6px; }
+    .pv-mbtn { background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 2px; padding: 3px 6px; text-align: left; font: inherit; cursor: pointer; }
+    .pv-mbtn:hover { background: #26221d; }
+    .pv-mbtn.has-note { color: var(--accent); }
+    .pv-mbtn.active { background: var(--accent); color: #161514; font-weight: 700; }
+    .pv-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pv-hint { font-size: 12px; color: var(--muted); }
+    footer { border-top: 1px solid var(--border); padding: 22px 0 36px; color: var(--muted); font-size: 13px; }
+    .footer-inner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
     .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
     a { color: var(--accent); text-decoration: none; }
     a:hover { color: var(--accent-hover); }
-    .btn:focus-visible, a:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
+    .btn:focus-visible, a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
       .btn { transition: none; }
@@ -210,20 +134,25 @@
     <div class="wrap">
       <div class="brand-row">
         <img src="./shamata-nnue-logo.png" alt="Shamata NNUE crown seal" class="brand-seal" width="44" height="44" />
-        <span class="eyebrow">v1.0.0 · 100% Original Rust Engine · GPL-3.0</span>
+        <span class="eyebrow">v1.1.0 · From-Scratch Rust Engine · GPL-3.0</span>
       </div>
       <h1>Shamata NNUE</h1>
-      <p class="subtitle">See the best move <em>and</em> the human move.</p>
+      <div class="slogan-row">
+        <span><strong>On the board:</strong> Dynamic, positional fighting chess</span>
+        <span><strong>Under the hood:</strong> From-scratch Rust, self-taught NNUE</span>
+        <span><strong>For the player:</strong> Human-aware &amp; explainable</span>
+      </div>
       <p class="lead">
-        A standalone UCI &amp; Chess960 chess engine written from scratch in Rust. Combines a fast multi-architecture
-        NNUE evaluation (<code>gen13_v2</code>, <strong>58.37M</strong> embedded pure-RL positions) with practical
-        Grandmaster sparring (<code>HumanMode</code>, Dual WDL, Swindle &amp; Clock-Shark) from 800 to 3000 Elo.
+        A standalone UCI &amp; Chess960 chess engine written from scratch in Rust. Powered by its embedded
+        <code>gen13_v2</code> NNUE (<strong>58.37M</strong> active pure-RL positions; <strong>101.35M</strong> total
+        in-house corpus), paired with practical Grandmaster sparring (<code>HumanMode</code>, Dual WDL, Swindle &amp;
+        Clock-Shark) from 800 to 3400 Elo.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/Inectha/Shamata-NNUE/releases/latest">Download v1.0.0 Binaries</a>
-        <a class="btn btn-secondary" href="https://lichess.org/@/ShamataBot" target="_blank" rel="noopener noreferrer">Play vs ShamataBot (Lichess)</a>
+        <a class="btn btn-primary" href="https://github.com/Inectha/Shamata-NNUE/releases">Releases &amp; Downloads</a>
+        <a class="btn btn-secondary" href="#highlights">View Highlight Games</a>
+        <a class="btn btn-secondary" href="https://lichess.org/@/ShamataBot" target="_blank" rel="noopener noreferrer">Play vs @ShamataBot</a>
         <a class="btn btn-secondary" href="https://inectha.github.io/Shamata-GUI/">Shamata Desktop Studio</a>
-        <a class="btn btn-secondary" href="https://github.com/Inectha/Shamata-GUI">GUI Repo</a>
         <a class="btn btn-ghost" href="https://github.com/Inectha/Shamata-NNUE">Source Code →</a>
       </div>
     </div>
@@ -231,38 +160,99 @@
 
   <main class="wrap">
     <section class="panel">
-      <h2>10-Second Tryout → 60-Second Install</h2>
-      <div class="grid">
+      <h2>Independent Mention</h2>
+      <blockquote class="press">
+        &ldquo;Shamata is an interesting chess engine project written in Rust. The original Shamata engine combines
+        classical chess search techniques with additional features designed for practical chess analysis. Its
+        development includes a special human-oriented mode intended to provide information about the practical
+        difficulty of positions and moves. The project also explores tools for chess commentary and broadcast analysis,
+        making it an unusual addition to the computer chess landscape.&rdquo;
+        <cite>— <a href="https://chessengines.blogspot.com/2026/12/a-large-pack-of-new-chess-engines-20_0126738624.html" target="_blank" rel="noopener noreferrer">Chess Engines Diary — &ldquo;A large pack of new chess engines (20 files)&rdquo;</a> (29 Dec 2026)</cite>
+      </blockquote>
+    </section>
+
+    <section class="panel">
+      <h2>Two Clear Pillars</h2>
+      <div class="grid-2">
         <div class="card">
-          <h3>1. Pick your binary</h3>
-          <p>Download the matching archive from <a href="https://github.com/Inectha/Shamata-NNUE/releases/latest">GitHub Releases</a>. The <code>gen13_v2</code> NNUE network is embedded inside the executable — zero extra setup required.</p>
+          <span class="badge">Mature · v1.1.0</span>
+          <h3>1. The Engine (From-Scratch Rust + Self-Taught NNUE)</h3>
+          <p>Built from scratch in Rust with an own classical HCE bootstrap (<code>0.20.0</code>) and 100% own pure self-play RL from <code>gen11</code> onward — zero external engines or third-party weights.</p>
+          <ul>
+            <li><strong>+50.74 ± 34.65 Elo</strong> vs <code>v1.0.0</code> (<code>200g 2+0.02</code>, <code>LOS 99.83%</code>, <code>0</code> crashes/forfeits)</li>
+            <li><strong>2.121M nps</strong> median (<code>1T</code> AVX2 + LLVM-PGO, 6-core, <strong>1.39×</strong> vs scalar) · <strong>7.284M nps</strong> (<code>4T</code>)</li>
+            <li><code>Hash 1–16384</code>, <code>Clear Hash</code>, <code>UCI_Chess960</code>, Syzygy TB, <code>SHNN v1/v2/v3</code></li>
+          </ul>
         </div>
         <div class="card">
-          <h3>2. Add to any UCI GUI</h3>
-          <p>Load <code>shamata</code> in <a href="https://github.com/Inectha/Shamata-GUI">Shamata Desktop Studio</a> (already bundled out of the box), CuteChess, Arena, Nibbler, or BanksiaGUI. Enable <code>UCI_Chess960</code> for Freestyle Chess.</p>
+          <span class="badge badge-wip">Active Work in Progress</span>
+          <h3>2. Exploring Other Features (Human &amp; Broadcast Layer)</h3>
+          <p>Practical human sparring, commentary, and GUI analysis (<code>HumanMode</code>, <code>SHAMATA_JSON v2</code>, and <strong>Shamata Desktop Studio</strong>) are intentionally active work-in-progress — and our <strong>top priority after v1.1.0</strong>.</p>
+          <ul>
+            <li><strong>For players:</strong> Full live Dual WDL, Tightrope alerts, and piece attribution run inside <a href="https://github.com/Inectha/Shamata-GUI">Shamata Desktop Studio</a> (not this static web viewer).</li>
+            <li><strong>For testers:</strong> Turn <code>HumanMode=false</code> for pure deterministic tournament play.</li>
+          </ul>
         </div>
-        <div class="card">
-          <h3>3. Choose your partner</h3>
-          <p>Keep <code>HumanMode=false</code> for pure objective strength, or enable <code>HumanMode=true</code> with <code>Style</code>, <code>UCI_Elo</code> (800–3000), <code>DynamicContempt</code>, and <code>HumanPacing</code>.</p>
-        </div>
-      </div>
-      <div class="note">
-        <strong>Play on Lichess:</strong> Challenge <a href="https://lichess.org/@/ShamataBot" target="_blank" rel="noopener noreferrer">@ShamataBot</a> whenever it is online, or browse its live Blitz rating and rated games anytime. <em>(Hosted locally, not 24/7.)</em>
-      </div>
-      <div class="note">
-        <strong>Windows SmartScreen &amp; checksums:</strong> Because Shamata is a free open-source release without paid yearly signing certificates, Windows may show &ldquo;More info → Run anyway&rdquo; on first launch. Verify any archive anytime against <code>SHA256SUMS.txt</code> and <code>sbom.spdx.json</code> attached to each release.
       </div>
     </section>
 
     <section class="panel">
-      <h2>Which CPU Tier Should I Download?</h2>
+      <h2>Hardware, Elo &amp; Fighting-Chess Character</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Single Home PC Reality</h3>
+          <p>Every dataset shard and GPU run was produced on <strong>one home PC (6-core CPU + GTX 1660 SUPER)</strong>. The embedded 14.18 MB <code>gen13_v2</code> brain uses <strong>58.37M</strong> pure-RL positions; our <code>101.35M</code> total corpus includes <code>41.27M</code> archived <code>gen15</code> positions. On this single GPU, <code>gen15_v2</code> (<code>81.08M</code>) gained +13.0 Elo at STC but slipped −5.2 Elo at LTC — honest capacity + pure-RL saturation on <code>HL=768</code>.</p>
+        </div>
+        <div class="card">
+          <h3>Credibility Over Endless Elo Chasing</h3>
+          <p>An endless Elo arms race was never the goal. Pushing past ~3300+ on one home PC takes weeks of compute. Independent <strong>CEDR or CCRL</strong> testing matters to us as credible, third-party proof of a rock-solid original engine — not as a replacement for building unique human-aware chess tools.</p>
+        </div>
+        <div class="card">
+          <h3>Character on the Board</h3>
+          <p>Shamata evaluates <strong>all phases via pure-RL NNUE</strong> (8 material buckets + <code>damp_rule50</code> + optional Syzygy — not a hybrid HCE endgame). Against a deeper classical HCE engine like <code>Berserk 4.5.1</code>, it plays sharp, intuitive attacking middlegames with strong fighting spirit, while trailing by <strong>−5.97 ply</strong> in non-mate technical search depth (<code>−5.96 ply</code> move 45+; raw incl. early mate stops: <code>−11.61 / −15.24 ply</code>).</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="highlights">
+      <h2>Highlight Games — Interactive Viewer</h2>
+      <div class="note">
+        <strong>Highlights — not a statistical sample.</strong> Selected from the complete <strong>24-game CEDR-tempo match</strong>
+        <code>Shamata-1.1.0 vs Berserk-4.5.1</code> (<em>Berserk 3339 CCRL 40/15 1CPU — opponent reference only, not an official Shamata rating</em>):
+        <code>tc=180+3 (3'+3")</code>, <code>1T</code>, <code>Hash=256</code>, <code>Ponder=false</code>, <code>HumanMode=false</code>,
+        <code>tools/openings.epd</code>, no tablebases. Final score: <strong>8.0 / 24 (33.33%, +5 =6 −13, −120.41 ± 70.21 Elo, LOS 0.01%, DrawRatio 41.67%, Ptnml [1,6,5,0,0])</strong>,
+        <strong>24/24 normal, 0 forfeits/illegal/crashes, 0 d=1 +M(&ge;2) artifacts</strong>.
+        <em>(A 24-game sample carries ±70 Elo uncertainty; head-to-head proof over v1.0.0 is +50.74 ± 34.65 Elo over 200 games, LOS 99.83%.)</em>
+      </div>
+
+      <div id="pgn-viewer-root" style="margin-top: 16px;">
+        <noscript>
+          <p>Enable JavaScript for the interactive board replay, or download the single-game PGN files directly:</p>
+          <ul>
+            <li><a href="./games/v110-berserk-r10-ne5.pgn">Round 10 — 17. Ne5!! (1-0, 46 moves)</a></li>
+            <li><a href="./games/v110-berserk-r11-queen-sac.pgn">Round 11 — 14. Nxf7! Queen Sac (1-0, 109 moves)</a></li>
+            <li><a href="./games/v110-berserk-r05-counterattack.pgn">Round 5 — Black Counterattack (0-1, 70 moves)</a></li>
+            <li><a href="./games/v110-berserk-r06-escape.pgn">Round 6 — Perpetual Check Rescue (1/2-1/2, 52 moves)</a></li>
+          </ul>
+        </noscript>
+      </div>
+
+      <div class="note note-info">
+        <strong>Separate Live Lichess Archive (v1.0.0 — not part of the v1.1.0 benchmark above):</strong>
+        <a href="https://lichess.org/yee5ZvFv" target="_blank" rel="noopener noreferrer">@ShamataBot vs BOT duchessAI (lichess.org/yee5ZvFv)</a>
+        — played earlier on <code>v1.0.0</code> with <code>10T</code>, <code>1024 MB Hash</code>, Polyglot book, local + cloud Syzygy tablebases, and <code>Objective</code> mode.
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Verify It Yourself &amp; CPU Tiers</h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr><th>Platform / Build</th><th>CPU Requirement</th><th>SIMD Kernel</th><th>Recommended For</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>Windows-x64-avx2</code></td><td>Haswell / Zen 1+ (2013+)</td><td>AVX2</td><td>Most modern Windows PCs (default)</td></tr>
+            <tr><td><code>Windows-x64-avx2</code></td><td>Haswell / Zen 1+ (2013+)</td><td>AVX2 (+ LLVM-PGO)</td><td>Most modern Windows PCs (default)</td></tr>
             <tr><td><code>Windows-x64-avx512</code></td><td>Zen 4 / Ice Lake+</td><td>AVX-512BW</td><td>Latest high-end desktops</td></tr>
             <tr><td><code>Windows-x64-v2</code></td><td>Any x86-64 with SSE4.1</td><td>SSE4.1</td><td>Older laptops &amp; compatibility</td></tr>
             <tr><td><code>Linux-x64-avx2</code> / <code>avx512</code> / <code>v2</code></td><td>x86-64 Linux</td><td>AVX2 / AVX-512BW / SSE4.1</td><td>CCRL, OpenBench &amp; Lichess bots</td></tr>
@@ -271,30 +261,18 @@
           </tbody>
         </table>
       </div>
-    </section>
-
-    <section class="panel">
-      <h2>Highlights in v1.0.0</h2>
-      <div class="grid">
-        <div class="card">
-          <h3>Original Lineage</h3>
-          <p>100% hand-written Rust board, movegen, PVS search, SIMD kernels, and <code>60.08M+</code> pure self-play RL positions — zero copied engines and zero third-party labels.</p>
-        </div>
-        <div class="card">
-          <h3>Dual WDL &amp; Chess960</h3>
-          <p>Calibrated objective + practical win/draw/loss curves, full 960/960 Scharnagl castling, X-FEN/Shredder-FEN, and K×R wire protocol verified in fastchess.</p>
-        </div>
-        <div class="card">
-          <h3>SHAMATA_JSON v2 &amp; SHNN v3</h3>
-          <p>Open versioned coaching stream with <code>piece_eval</code> attribution, plus forward-ready <code>SHNN v3</code> runtime and <code>100M+</code> streaming trainer.</p>
-        </div>
+      <pre class="verify-cmd">./shamata bench 9 1          # Expected v1.1.0 signature: 1565385 nodes (~2.12M nps 6C AVX2+PGO)
+printf "uci\nisready\nquit\n" | ./shamata</pre>
+      <div class="note">
+        <strong>Windows SmartScreen &amp; checksums:</strong> Verify any archive against <code>SHA256SUMS.txt</code> and
+        <code>sbom.spdx.json</code> attached to each release.
       </div>
     </section>
   </main>
 
   <footer>
     <div class="wrap footer-inner">
-      <span>Shamata NNUE v1.0.0 · GPL-3.0-only · 100% Original Rust</span>
+      <span>Shamata NNUE v1.1.0 · GPL-3.0-only · From-Scratch Rust &amp; Self-Taught NNUE</span>
       <nav class="footer-links" aria-label="Project links">
         <a href="https://github.com/Inectha/Shamata-NNUE">Shamata-NNUE</a>
         <a href="https://github.com/Inectha/Shamata-GUI">Shamata-GUI</a>
@@ -303,5 +281,7 @@
       </nav>
     </div>
   </footer>
+
+  <script src="./viewer.js?v=1.1.0" defer></script>
 </body>
 </html>

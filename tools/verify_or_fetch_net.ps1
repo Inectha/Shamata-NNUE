@@ -4,21 +4,35 @@
     Supports offline cache override via $env:SHAMATA_NET_CACHE (no Git LFS required).
 #>
 param(
-    [string]$NetFile = "nets\gen13_v2.nnue",
-    [string]$ShaFile = "nets\gen13_v2.nnue.sha256",
+    [string]$NetFile = "",
+    [string]$ShaFile = "",
     [string]$DownloadUrl = ""
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$manifestPath = Join-Path $RepoRoot "nets\manifest.json"
+if ((-not $NetFile) -or (-not $ShaFile)) {
+    if (Test-Path $manifestPath) {
+        $manifest = Get-Content -Raw $manifestPath | ConvertFrom-Json
+        if (-not $NetFile) { $NetFile = "nets\$($manifest.filename)" }
+        if (-not $ShaFile) { $ShaFile = "nets\$($manifest.filename).sha256" }
+    } else {
+        if (-not $NetFile) { $NetFile = "nets\gen13_v2.nnue" }
+        if (-not $ShaFile) { $ShaFile = "nets\gen13_v2.nnue.sha256" }
+    }
+}
 $netPath = Join-Path $RepoRoot $NetFile
 $shaPath = Join-Path $RepoRoot $ShaFile
 
-if (-not (Test-Path $shaPath)) {
+if (Test-Path $shaPath) {
+    $expected = ((Get-Content -Raw $shaPath).Trim() -split "\s+")[0].ToUpperInvariant()
+} elseif (Test-Path $manifestPath) {
+    $manifest = Get-Content -Raw $manifestPath | ConvertFrom-Json
+    $expected = "$($manifest.sha256)".Trim().ToUpperInvariant()
+} else {
     throw "Missing checksum sidecar: $shaPath"
 }
-
-$expected = ((Get-Content -Raw $shaPath).Trim() -split "\s+")[0].ToUpperInvariant()
 if ($expected -notmatch "^[0-9A-F]{64}$") {
     throw "Invalid SHA-256 format in $shaPath : $expected"
 }

@@ -113,6 +113,7 @@ jobs:
             build_lichess: true
             archive: "zip"
             check_avx512: false
+            use_pgo: true
           - label: windows-x64-avx2
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -123,6 +124,7 @@ jobs:
             build_lichess: true
             archive: "zip"
             check_avx512: false
+            use_pgo: true
           - label: windows-x64-avx512
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -133,6 +135,7 @@ jobs:
             build_lichess: true
             archive: "zip"
             check_avx512: true
+            use_pgo: false
           - label: linux-x64-v2
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -143,6 +146,7 @@ jobs:
             build_lichess: false
             archive: "tar.gz"
             check_avx512: false
+            use_pgo: true
           - label: linux-x64-avx2
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -153,6 +157,7 @@ jobs:
             build_lichess: true
             archive: "tar.gz"
             check_avx512: false
+            use_pgo: true
           - label: linux-x64-avx512
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -163,6 +168,7 @@ jobs:
             build_lichess: false
             archive: "tar.gz"
             check_avx512: true
+            use_pgo: false
           - label: linux-arm64-neon
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
@@ -173,6 +179,18 @@ jobs:
             build_lichess: false
             archive: "tar.gz"
             check_avx512: false
+            use_pgo: false
+          - label: macos-arm64-neon
+            os: macos-14
+            target: aarch64-apple-darwin
+            rustflags: "-C target-cpu=apple-m1"
+            features: ""
+            artifact_suffix: "macOS-arm64-neon"
+            ext: ""
+            build_lichess: false
+            archive: "tar.gz"
+            check_avx512: false
+            use_pgo: false
 
     steps:
       - name: Checkout repository
@@ -192,6 +210,8 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: ${{ matrix.use_pgo && 'llvm-tools-preview' || '' }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -206,12 +226,28 @@ jobs:
           # (e.g. num-traits build.rs) never SIGILL on non-AVX-512 GitHub runners.
           TARGET_TRIPLE="${{ matrix.target }}"
           UPPER_TRIPLE="$(echo "${TARGET_TRIPLE}" | tr '[:lower:]-' '[:upper:]_')"
-          export "CARGO_TARGET_${UPPER_TRIPLE}_RUSTFLAGS=${{ matrix.rustflags }}"
           BASE_FEAT=""
           if [[ "${{ matrix.features }}" == *avx512* ]]; then
             BASE_FEAT="--features avx512"
           fi
-          cargo build --release --target "${TARGET_TRIPLE}" ${BASE_FEAT} --bin shamata
+          if [ "${{ matrix.use_pgo }}" = "true" ]; then
+            PGO_DIR="$(pwd)/pgo-data"
+            rm -rf "${PGO_DIR}"
+            mkdir -p "${PGO_DIR}"
+            export "CARGO_TARGET_${UPPER_TRIPLE}_RUSTFLAGS=${{ matrix.rustflags }} -C profile-generate=${PGO_DIR}"
+            cargo build --release --target "${TARGET_TRIPLE}" ${BASE_FEAT} --bin shamata
+            printf "bench 9 1\nquit\n" | "./target/${TARGET_TRIPLE}/release/shamata${{ matrix.ext }}"
+            SYSROOT="$(rustc --print sysroot)"
+            PROFDATA="$(find "${SYSROOT}" -name 'llvm-profdata*' -type f | head -n1)"
+            "${PROFDATA}" merge -o "${PGO_DIR}/merged.profdata" "${PGO_DIR}"/*.profraw
+            export "CARGO_TARGET_${UPPER_TRIPLE}_RUSTFLAGS=${{ matrix.rustflags }} -C profile-use=${PGO_DIR}/merged.profdata"
+            cargo build --release --target "${TARGET_TRIPLE}" ${BASE_FEAT} --bin shamata
+            rm -rf "${PGO_DIR}"
+          else
+            export "CARGO_TARGET_${UPPER_TRIPLE}_RUSTFLAGS=${{ matrix.rustflags }}"
+            cargo build --release --target "${TARGET_TRIPLE}" ${BASE_FEAT} --bin shamata
+          fi
+          export "CARGO_TARGET_${UPPER_TRIPLE}_RUSTFLAGS=${{ matrix.rustflags }}"
           if [ "${{ matrix.build_lichess }}" = "true" ]; then
             cargo build --release --target "${TARGET_TRIPLE}" --features "${{ matrix.features }}" --bin shamata_lichess
           fi
@@ -233,10 +269,12 @@ jobs:
             fi
           fi
           BIN="target/${{ matrix.target }}/release/shamata${{ matrix.ext }}"
-          OUT="$(printf "uci\nisready\nquit\n" | "./$BIN")"
+          OUT="$(printf "uci\nisready\nbench 5 1\nquit\n" | "./$BIN")"
           echo "$OUT" | grep -q "^id name Shamata NNUE "
+          echo "$OUT" | grep -q "eval_net="
           echo "$OUT" | grep -q "^uciok$"
           echo "$OUT" | grep -q "^readyok$"
+          echo "$OUT" | grep -q "Bench depth 5"
 
       - name: Package Windows archive
         if: matrix.archive == 'zip'
@@ -387,6 +425,15 @@ jobs:
                   prev = tags[0]
           except Exception:
               pass
+          import json
+          net_file = "gen13_v2.nnue"
+          manifest_path = pathlib.Path("nets/manifest.json")
+          if manifest_path.exists():
+              try:
+                  m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                  net_file = m_data.get("filename", net_file)
+              except Exception:
+                  pass
           compare = f"https://github.com/Inectha/Shamata-NNUE/compare/{prev}...{tag}" if prev else f"https://github.com/Inectha/Shamata-NNUE/commits/{tag}"
           footer = textwrap.dedent(f"""\
 
@@ -400,7 +447,7 @@ jobs:
               | `Shamata-NNUE-{ver}-Linux-arm64-neon.tar.gz` | `ARM64 NEON` | ARM servers, SBCs & Raspberry Pi 4+ |
               | `Shamata-NNUE-{ver}-macOS-arm64-neon.tar.gz` | `Apple Silicon NEON` | Apple M1/M2/M3/M4 Macs |
 
-              All archives include the embedded **`gen13_v2.nnue`** network (no extra files required). Verify integrity with `SHA256SUMS.txt` and inspect supply-chain metadata in `sbom.spdx.json`.
+              All archives include the embedded **`{net_file}`** network (no extra files required). Verify integrity with `SHA256SUMS.txt` and inspect supply-chain metadata in `sbom.spdx.json`.
 
               **Full Changelog**: {compare}
           """)

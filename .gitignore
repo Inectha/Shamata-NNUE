@@ -29,6 +29,7 @@ config.json
 *.exe
 *.pdb
 *.pgn
+!Docs/games/*.pgn
 *.log
 *.jsonl
 fastchess*.json

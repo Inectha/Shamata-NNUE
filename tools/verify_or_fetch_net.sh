@@ -1,21 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-NET_FILE="${1:-nets/gen13_v2.nnue}"
-SHA_FILE="${2:-nets/gen13_v2.nnue.sha256}"
-DOWNLOAD_URL="${3:-}"
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+MANIFEST_PATH="${REPO_ROOT}/nets/manifest.json"
+DEFAULT_NET="gen13_v2.nnue"
+if [ -f "${MANIFEST_PATH}" ]; then
+  PARSED_NET="$(grep -oE '"filename"[[:space:]]*:[[:space:]]*"[^"]+"' "${MANIFEST_PATH}" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)"
+  if [ -n "${PARSED_NET}" ]; then
+    DEFAULT_NET="${PARSED_NET}"
+  fi
+fi
+
+NET_FILE="${1:-nets/${DEFAULT_NET}}"
+SHA_FILE="${2:-nets/${DEFAULT_NET}.sha256}"
+DOWNLOAD_URL="${3:-}"
+
 NET_PATH="${REPO_ROOT}/${NET_FILE}"
 SHA_PATH="${REPO_ROOT}/${SHA_FILE}"
 
-if [ ! -f "${SHA_PATH}" ]; then
+if [ -f "${SHA_PATH}" ]; then
+  EXPECTED="$(awk '{print tolower($1)}' "${SHA_PATH}" | head -n1)"
+elif [ -f "${MANIFEST_PATH}" ]; then
+  EXPECTED="$(grep -oE '"sha256"[[:space:]]*:[[:space:]]*"[^"]+"' "${MANIFEST_PATH}" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' | tr '[:upper:]' '[:lower:]' || true)"
+else
   echo "ERROR: Missing checksum sidecar: ${SHA_PATH}" >&2
   exit 1
 fi
-
-EXPECTED="$(awk '{print tolower($1)}' "${SHA_PATH}" | head -n1)"
 if [[ ! "${EXPECTED}" =~ ^[0-9a-f]{64}$ ]]; then
   echo "ERROR: Invalid SHA-256 format in ${SHA_PATH}: ${EXPECTED}" >&2
   exit 1

@@ -1,6 +1,6 @@
-# Shamata NNUE — Originality, Architecture & Training Lineage (`v1.0.0`)
+# Shamata NNUE — Originality, Architecture & Training Lineage (`v1.1.0`)
 
-This document serves as the formal **originality and provenance dossier** for CCRL, CEGT, Chessprogramming Wiki, and independent reviewers verifying **Shamata NNUE `v1.0.0`**.
+This document serves as the formal **originality and provenance dossier** for CCRL, CEGT, Chessprogramming Wiki, and independent reviewers verifying **Shamata NNUE `v1.1.0`**.
 
 ## 1. Engine Originality Statement
 
@@ -29,10 +29,12 @@ Shamata NNUE follows a transparent, self-contained progression from its original
 | `gen1–gen4` (`0.1.0-alpha`) | `SHNN v1` (`Chess768`) | Early self-play (`0.3M → 2.99M`) | Self-play | Infra & pipeline bring-up |
 | `gen9_p26` (`0.1.0` GA) | `SHNN v1` (`768→512×2→1`) | `3.81M` Shamata HCE-teacher (`0.20.0`) | Shamata HCE | **`+90.6 ± 40.3 Elo`** vs `0.20.0` (`200g`) |
 | `gen11_c768` (`0.2.0` GA) | `SHNN v1` (`768→512×2→1`) | `20.28M` pure RL (`gen11_s1..s4`) | 100% Shamata RL | **`+68.6 ± 39.3 Elo`** vs `gen9_p26`, **`+100.0 Elo`** vs `0.20.0` |
-| **`gen13_v2` (`0.3.0 → 1.0.0` embedded)** | **`SHNN v2` (`HalfKAv2-hm`, `12` kb, `HL=768`, `8` ob)** | **`58.37M` pure RL (`gen11` `20.28M` + `gen13` `38.09M`, `--nodes 20000`)** | **100% Shamata RL (`wdl=0.00`)** | **`+36.0 ± 23.8 Elo`** (`600g`, `LOS 99.86%`) vs `gen11_c768`, **`+127.0 ± 41.9 Elo`** vs `0.20.0` |
-| `gen14_frc` + `gen14_v3` (tested, not promoted) | `SHNN v3` (`HalfKAv2-hm` + `L2(16)` + aux heads) | **`60.08M` pure RL (`+1.71M` `0.5.0` w/ `28.1%` Chess960)** | 100% Shamata RL | Honest rejection (`-61.4 Elo` std, `-56.1 Elo` FRC); `SHNN v3` runtime + trainer ready for `150M–250M+` |
+| **`gen13_v2` (`0.3.0 → 1.1.0` embedded)** | **`SHNN v2` (`HalfKAv2-hm`, `12` kb, `HL=768`, `8` ob)** | **`58.37M` pure RL (`gen11` `20.28M` + `gen13` `38.09M`, `--nodes 20000`)** | **100% Shamata RL (`wdl=0.00`)** | **`+36.0 ± 23.8 Elo`** (`600g`, `LOS 99.86%`) vs `gen11_c768`, **`+127.0 ± 41.9 Elo`** vs `0.20.0` |
+| `gen14_frc` + `gen14_v3` (tested, not promoted) | `SHNN v3` (`HalfKAv2-hm` + `L2(16)` + aux heads) | `60.08M` pure RL (`+1.71M` `0.5.0` w/ `28.1%` Chess960) | 100% Shamata RL | Honest rejection (`-61.4 Elo` std, `-56.1 Elo` FRC); `SHNN v3` runtime + trainer ready for `150M–250M+` |
+| `gen15` + `gen15_v2` (archived, not active in `v1.1.0`) | `SHNN v2` (`HalfKAv2-hm`, `HL=768`) | **`101.35M` total pure RL (`+41.27M` `gen15` @ `12k` nodes, `--max-score 1200`, `12.50%` Chess960, `1.97%` `hm>=24`)** | 100% Shamata RL (`WSD/SWA`, `wdl 0.00→0.05`) | Trained on `81.08M` (`gen13 + gen14_frc + gen15`); STC `+13.03 Elo` (`400g`), LTC `-5.21 Elo` (`200g`) → `gen13_v2` (`58.37M`) retained `<embedded>`; `gen15` archived locally on `C:\ShamataData\gen15\` for optional `v1.2.0` (`SHNN v2p HL=1024`) |
 
-- **No External Teachers:** At no point in the `gen1 → gen14` lineage were Stockfish, Lc0, Komodo, or any external engine evaluations or games used to label training positions.
+- **Hardware Context:** Every dataset shard and GPU training run (`gen1 → gen15`) was executed on a **single home PC** (`6-core CPU + NVIDIA GTX 1660 SUPER`).
+- **No External Teachers:** After the internal bootstrap from Shamata's own classical HCE engine (`0.20.0`), all generations from `gen11` onward (`101.35M` total positions) are **100% Shamata pure self-play RL**. At no point in the `gen1 → gen15` lineage were Stockfish, Lc0, Komodo, or any external engine evaluations or games used to label training positions.
 - **No External Networks:** Every weight in `nets/gen13_v2.nnue` (`14,181,968` bytes) was initialized and trained inside this repository using `tools/train_gpu.py`.
 - **No Git LFS Dependency:** `nets/gen13_v2.nnue` is tracked with its SHA-256 sidecar (`nets/gen13_v2.nnue.sha256`) and provenance manifest (`nets/gen13_v2.nnue.manifest.json`), verified by `tools/verify_or_fetch_net.{ps1,sh}`.
 

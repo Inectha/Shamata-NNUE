@@ -1,0 +1,54 @@
+[Event "Shamata NNUE 1.1.0 vs Berserk 4.5.1 — Round 10 — Pawns Storm & 17. Ne5!! Sacrifice"]
+[Site "?"]
+[Date "2027.01.01"]
+[Round "10"]
+[White "Shamata-1.1.0"]
+[Black "Berserk-4.5.1"]
+[Result "1-0"]
+[EngineWhiteName "Shamata NNUE 1.1.0"]
+[EngineBlackName "Berserk 4.5.1"]
+[SetUp "1"]
+[FEN "r3kb1r/pppbqppp/2np1n2/1B2p3/P3PP2/3P1N2/1PP3PP/RNBQ1RK1 b kq - 4 8"]
+[TimeControl "180+3"]
+[PlyCount "76"]
+[Termination "normal"]
+[GameDuration "00:07:49"]
+
+8... a6 {[%eval +0.90] d26 30.680s} 9. Bc4 {[%eval +1.03] d20 5.320s}
+O-O-O {[%eval +0.50] d22 13.657s} 10. Nc3 {[%eval +1.18] d20 9.904s}
+Nb4 {[%eval +0.57] d25 7.986s} 11. Nd5 {[%eval +1.65] d19 3.283s}
+Nbxd5 {[%eval +0.53] d23 11.130s} 12. exd5 {[%eval +2.03] d18 5.545s}
+g6 {[%eval +0.51] d25 8.301s} 13. b4 {[%eval +2.67] d19 5.122s}
+Bg7 {[%eval +1.20] d27 14.390s} 14. b5 {[%eval +3.76] d19 8.982s}
+e4 {[%eval +1.23] d26 6.823s} 15. bxa6 {[%eval +4.13] d18 5.021s}
+b5 {[%eval +1.93] d28 8.398s} 16. Qe1 {[%eval +4.12] d18 3.235s}
+Qe8 {[%eval +2.18] d25 16.008s} 17. Ne5 {[%eval +7.81] d16 5.178s}
+dxe5 {[%eval +3.61] d25 24.334s} 18. axb5 {[%eval +8.93] d16 4.743s}
+Bf8 {[%eval +6.27] d21 17.744s} 19. Be3 {[%eval +10.13] d17 5.759s}
+Bh3 {[%eval +8.99] d19 13.893s} 20. Qa5 {[%eval +15.19] d15 4.093s}
+exf4 {[%eval +12.70] d20 18.077s} 21. a7 {[%eval +18.04] d16 5.465s}
+Kd7 {[%eval +12.84] d24 8.485s} 22. b6 {[%eval +18.93] d17 5.799s}
+Bd6 {[%eval +13.32] d23 9.059s} 23. Bb5+ {[%eval +19.69] d17 5.827s}
+Ke7 {[%eval +13.00] d26 7.918s} 24. Bxe8 {[%eval +19.70] d18 8.531s}
+fxe3 {[%eval +13.58] d26 9.964s} 25. b7 {[%eval +20.25] d18 12.395s}
+Bf5 {[%eval +12.81] d22 4.558s} 26. b8=Q {[%eval +21.21] d18 6.654s}
+Rhxe8 {[%eval +11.24] d28 4.954s} 27. Qb2 {[%eval +22.74] d17 4.631s}
+Rf8 {[%eval +10.70] d20 3.174s} 28. dxe4 {[%eval +25.25] d17 3.341s}
+Nxe4 {[%eval +12.44] d25 3.030s} 29. Rfe1 {[%eval +26.51] d18 7.275s}
+f6 {[%eval +13.04] d26 3.004s} 30. g4 {[%eval +26.77] d18 4.052s}
+Kf7 {[%eval +13.12] d22 2.997s} 31. gxf5 {[%eval +27.26] d17 5.787s}
+gxf5 {[%eval +13.42] d22 1.014s} 32. Rxe3 {[%eval +27.03] d17 13.512s}
+Bc5 {[%eval +13.63] d23 2.406s} 33. Qxc7+ {[%eval +33.49] d16 3.232s}
+Kg6 {[%eval +14.13] d23 4.185s} 34. Qf4 {[%eval +35.58] d17 6.480s}
+Ng5 {[%eval +15.59] d24 4.251s} 35. Kh1 {[%eval +38.65] d16 4.050s}
+h6 {[%eval +16.34] d22 2.564s} 36. Qb7 {[%eval +46.48] d17 5.780s}
+Bxe3 {[%eval +18.56] d23 3.519s} 37. Qxe3 {[%eval +49.58] d17 4.087s}
+Ra8 {[%eval +19.55] d21 1.987s} 38. d6 {[%eval +55.39] d16 4.909s}
+h5 {[%eval +23.83] d20 3.980s} 39. d7 {[%eval +84.12] d13 6.136s}
+f4 {[%eval #18] d29 3.086s} 40. Qxf4 {[%eval #15] d13 3.650s} Rad8 {[%eval #12] d51 2.835s}
+41. Rg1 {[%eval #13] d12 1.447s} Kg7 {[%eval #10] d64 1.050s}
+42. Qbf3 {[%eval #9] d11 0.173s} Kh6 {[%eval #8] d126 0.735s}
+43. Qxf6+ {[%eval #7] d7 0.003s} Rxf6 {[%eval #6] d126 0.022s}
+44. Qxf6+ {[%eval #5] d5 0.000s} Kh7 {[%eval #4] d126 0.020s}
+45. Qxg5 {[%eval #3] d4 0.000s} Rxd7 {[%eval #2] d126 0.017s}
+46. Qxh5# {[%eval #1] d4 0.000s} 1-0

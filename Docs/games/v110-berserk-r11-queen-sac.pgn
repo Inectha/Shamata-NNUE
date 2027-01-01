@@ -1,0 +1,120 @@
+[Event "Shamata NNUE 1.1.0 vs Berserk 4.5.1 — Round 11 — 14. Nxf7! Queen Sacrifice & Rook Endgame"]
+[Site "?"]
+[Date "2027.01.01"]
+[Round "11"]
+[White "Shamata-1.1.0"]
+[Black "Berserk-4.5.1"]
+[Result "1-0"]
+[EngineWhiteName "Shamata NNUE 1.1.0"]
+[EngineBlackName "Berserk 4.5.1"]
+[SetUp "1"]
+[FEN "rnbqkb1r/p1p2pp1/1p2pn2/3p3p/2PP4/2N1PN2/PP3PPP/R1BQKB1R w KQkq - 0 6"]
+[TimeControl "180+3"]
+[PlyCount "207"]
+[Termination "normal"]
+[GameDuration "00:15:26"]
+
+6. Bd3 {[%eval +1.28] d18 3.680s} Bb7 {[%eval +0.68] d23 20.835s}
+7. O-O {[%eval +1.42] d18 4.131s} Nbd7 {[%eval +0.64] d24 11.100s}
+8. cxd5 {[%eval +1.26] d16 4.148s} exd5 {[%eval +0.73] d22 11.849s}
+9. Ng5 {[%eval +1.64] d20 7.127s} Be7 {[%eval +0.53] d23 8.422s}
+10. e4 {[%eval +1.47] d20 5.245s} dxe4 {[%eval +0.58] d26 9.917s}
+11. Ncxe4 {[%eval +1.38] d20 6.861s} O-O {[%eval +0.13] d25 14.574s}
+12. Ng3 {[%eval +1.55] d19 4.231s} g6 {[%eval +0.10] d25 13.548s}
+13. Re1 {[%eval +2.13] d18 5.991s} Nd5 {[%eval +0.30] d24 9.881s}
+14. Nxf7 {[%eval +2.28] d18 8.477s} Rxf7 {[%eval +0.18] d30 15.317s}
+15. Bxg6 {[%eval +2.81] d18 5.814s} Rg7 {[%eval +0.18] d32 9.494s}
+16. Bd3 {[%eval +1.67] d18 5.310s} h4 {[%eval -0.00] d27 8.635s}
+17. Nf5 {[%eval +2.60] d18 9.099s} Rxg2+ {[%eval +0.01] d31 9.968s}
+18. Kxg2 {[%eval +2.47] d18 4.199s} Ne3+ {[%eval +0.42] d31 8.937s}
+19. Kg1 {[%eval +2.91] d18 6.145s} Nxd1 {[%eval +0.42] d31 5.320s}
+20. Nxe7+ {[%eval +2.04] d19 6.869s} Kg7 {[%eval +0.55] d33 11.300s}
+21. Bg5 {[%eval +2.01] d20 6.600s} Qf8 {[%eval +0.47] d30 6.459s}
+22. Nf5+ {[%eval +2.23] d21 8.666s} Kh8 {[%eval +0.47] d31 5.127s}
+23. Raxd1 {[%eval +2.78] d22 10.629s} Qf7 {[%eval +0.38] d28 4.787s}
+24. Bxh4 {[%eval +3.12] d21 5.352s} Rg8+ {[%eval +0.34] d29 10.460s}
+25. Bg3 {[%eval +3.24] d20 3.649s} Rg5 {[%eval +0.42] d28 6.738s}
+26. Re7 {[%eval +2.87] d20 5.782s} Qh5 {[%eval +0.24] d27 6.967s}
+27. Be2 {[%eval +2.93] d22 12.908s} Bf3 {[%eval +0.26] d29 5.071s}
+28. Bxf3 {[%eval +2.99] d21 4.495s} Qxf3 {[%eval +0.26] d27 4.126s}
+29. Ne3 {[%eval +2.91] d22 4.327s} Nf6 {[%eval +0.27] d28 4.434s}
+30. Re1 {[%eval +3.21] d19 4.309s} Rg7 {[%eval +0.27] d27 4.662s}
+31. Re5 {[%eval +3.90] d19 3.717s} Nh5 {[%eval +0.37] d27 7.163s}
+32. Ng2 {[%eval +3.77] d20 6.894s} Nf4 {[%eval +0.51] d24 4.343s}
+33. Nxf4 {[%eval +4.08] d19 4.571s} Qxf4 {[%eval +0.42] d27 5.618s}
+34. d5 {[%eval +4.32] d20 5.754s} Qa4 {[%eval +0.81] d27 9.919s}
+35. a3 {[%eval +4.16] d19 8.994s} Qd4 {[%eval +1.02] d25 5.674s}
+36. b4 {[%eval +4.52] d20 5.132s} Kh7 {[%eval +1.43] d26 8.362s}
+37. R1e3 {[%eval +4.69] d19 11.416s} Qd1+ {[%eval +1.60] d25 4.550s}
+38. Kg2 {[%eval +4.87] d19 3.107s} Kh6 {[%eval +1.79] d23 2.371s}
+39. h3 {[%eval +4.95] d19 3.190s} Rg5 {[%eval +1.79] d27 1.900s}
+40. Re6+ {[%eval +4.95] d20 3.616s} Kh7 {[%eval +1.80] d26 2.115s}
+41. Re7+ {[%eval +4.97] d20 3.535s} Rg7 {[%eval +1.50] d26 2.684s}
+42. R7e5 {[%eval +4.73] d20 10.708s} Rf7 {[%eval +1.38] d25 3.421s}
+43. R3e4 {[%eval +4.99] d18 3.663s} Kg7 {[%eval +1.81] d23 2.905s}
+44. Rh4 {[%eval +4.92] d20 4.404s} Qd3 {[%eval +1.49] d29 5.853s}
+45. Rg4+ {[%eval +5.01] d20 7.669s} Kf8 {[%eval +1.44] d27 4.472s}
+46. Rge4 {[%eval +4.94] d19 2.650s} Kg7 {[%eval +1.50] d24 1.345s}
+47. a4 {[%eval +4.87] d19 4.053s} Rf5 {[%eval +1.43] d23 2.306s}
+48. Re3 {[%eval +4.54] d17 5.456s} Qb1 {[%eval +1.27] d26 4.257s}
+49. Re7+ {[%eval +4.96] d17 2.988s} Rf7 {[%eval +1.39] d26 1.684s}
+50. Re8 {[%eval +4.64] d18 9.443s} Qd1 {[%eval +1.05] d25 2.931s}
+51. Be5+ {[%eval +5.66] d16 4.589s} Kh6 {[%eval +2.35] d26 4.667s}
+52. Rh8+ {[%eval +5.65] d16 3.305s} Kg6 {[%eval +2.78] d24 3.013s}
+53. Rd8 {[%eval +5.87] d18 2.217s} Qc2 {[%eval +2.88] d26 2.816s}
+54. Rg3+ {[%eval +6.12] d19 3.604s} Kh5 {[%eval +2.80] d30 2.530s}
+55. Bf4 {[%eval +6.61] d20 4.364s} Qe4+ {[%eval +3.05] d27 4.343s}
+56. Kh2 {[%eval +6.91] d20 4.383s} Qxf4 {[%eval +3.02] d25 1.720s}
+57. Rh8+ {[%eval +7.14] d21 2.972s} Qh6 {[%eval +3.26] d27 2.154s}
+58. Rxh6+ {[%eval +7.34] d21 7.404s} Kxh6 {[%eval +3.30] d27 0.265s}
+59. Kg2 {[%eval +7.40] d21 2.881s} a5 {[%eval +3.34] d25 2.572s}
+60. bxa5 {[%eval +8.28] d20 3.218s} bxa5 {[%eval +3.46] d28 3.330s}
+61. Rc3 {[%eval +7.51] d21 8.223s} Rf4 {[%eval +2.93] d27 5.152s}
+62. Rc6+ {[%eval +7.12] d22 7.713s} Kg7 {[%eval +2.77] d24 2.361s}
+63. Rxc7+ {[%eval +7.08] d22 2.246s} Kf6 {[%eval +2.77] d24 2.383s}
+64. Ra7 {[%eval +7.33] d22 3.555s} Rxa4 {[%eval +2.61] d23 2.476s}
+65. Ra6+ {[%eval +7.08] d23 7.638s} Ke5 {[%eval +2.52] d27 3.013s}
+66. d6 {[%eval +7.30] d23 3.701s} Rd4 {[%eval +2.68] d28 2.495s}
+67. Rxa5+ {[%eval +7.35] d24 3.077s} Kxd6 {[%eval +2.68] d27 3.323s}
+68. Rf5 {[%eval +7.46] d25 2.789s} Ke6 {[%eval +3.18] d27 5.895s}
+69. Rf8 {[%eval +7.18] d27 2.026s} Ke7 {[%eval +3.18] d28 1.671s}
+70. Rf3 {[%eval +7.21] d24 2.464s} Rh4 {[%eval +3.26] d25 2.590s}
+71. Kg3 {[%eval +7.59] d23 2.432s} Rh8 {[%eval +3.26] d24 2.193s}
+72. Kg4 {[%eval +7.94] d22 2.894s} Rg8+ {[%eval +3.18] d29 5.277s}
+73. Kh5 {[%eval +7.88] d22 1.926s} Ke6 {[%eval +3.10] d28 3.722s}
+74. Rg3 {[%eval +7.90] d22 2.429s} Rh8+ {[%eval +2.30] d24 1.854s}
+75. Kg5 {[%eval +7.98] d21 3.037s} Rg8+ {[%eval +2.38] d25 1.877s}
+76. Kh6 {[%eval +8.32] d19 3.075s} Rh8+ {[%eval +3.34] d25 2.674s}
+77. Kg7 {[%eval +8.76] d20 1.961s} Rh4 {[%eval +3.34] d27 3.508s}
+78. Kg6 {[%eval +9.05] d21 2.784s} Ke7 {[%eval +3.34] d28 2.261s}
+79. Rf3 {[%eval +8.31] d26 3.781s} Rh8 {[%eval +3.67] d25 3.879s}
+80. Re3+ {[%eval +9.49] d21 1.968s} Kf8 {[%eval +4.11] d25 2.454s}
+81. f4 {[%eval +9.48] d25 2.839s} Rg8+ {[%eval +4.43] d26 3.710s}
+82. Kf6 {[%eval +9.34] d26 2.295s} Rh8 {[%eval +4.91] d27 4.211s}
+83. Ra3 {[%eval +9.42] d28 5.101s} Rh6+ {[%eval +5.15] d27 1.711s}
+84. Kg5 {[%eval +9.42] d27 3.781s} Rb6 {[%eval +5.63] d29 3.054s}
+85. f5 {[%eval +9.88] d27 3.227s} Rb7 {[%eval +5.63] d28 4.168s}
+86. Ra8+ {[%eval +9.70] d25 2.462s} Kg7 {[%eval +5.71] d27 3.158s}
+87. h4 {[%eval +10.67] d24 6.214s} Rb6 {[%eval +5.87] d27 2.838s}
+88. Ra7+ {[%eval +11.21] d22 1.855s} Kg8 {[%eval +7.24] d22 1.997s}
+89. h5 {[%eval +11.69] d22 2.023s} Rb1 {[%eval +7.56] d22 3.422s}
+90. Kg6 {[%eval +12.44] d21 2.304s} Rg1+ {[%eval +8.18] d24 2.306s}
+91. Kf6 {[%eval +12.37] d22 1.970s} Rb1 {[%eval +8.35] d25 2.967s}
+92. Rg7+ {[%eval +13.58] d23 5.346s} Kf8 {[%eval +8.44] d26 3.217s}
+93. Rd7 {[%eval +13.75] d23 2.227s} Rb6+ {[%eval +8.68] d27 6.107s}
+94. Kg5 {[%eval +14.21] d22 2.125s} Kg8 {[%eval +9.00] d24 1.359s}
+95. Rd8+ {[%eval +14.49] d25 2.439s} Kh7 {[%eval +9.36] d23 1.868s}
+96. f6 {[%eval +14.62] d27 7.552s} Rb5+ {[%eval +8.30] d23 2.847s}
+97. Kg4 {[%eval +18.85] d21 2.281s} Rg5+ {[%eval +9.87] d26 4.073s}
+98. Kf4 {[%eval +20.59] d23 3.072s} Rg1 {[%eval +10.03] d23 2.447s}
+99. Kf5 {[%eval +21.48] d23 5.225s} Rf1+ {[%eval +11.94] d25 1.851s}
+100. Ke6 {[%eval +22.27] d22 3.802s} Re1+ {[%eval +11.94] d25 2.652s}
+101. Kd7 {[%eval +27.24] d21 6.099s} Rd1+ {[%eval +98.30] d25 6.549s}
+102. Ke8 {[%eval +25.84] d18 2.287s} Kh6 {[%eval +98.65] d15 2.314s}
+103. Rxd1 {[%eval #13] d12 0.103s} Kg5 {[%eval #12] d36 2.624s}
+104. f7 {[%eval #11] d11 0.046s} Kf4 {[%eval #10] d64 1.553s}
+105. f8=Q+ {[%eval #9] d9 0.000s} Ke3 {[%eval #8] d126 1.888s}
+106. Qf5 {[%eval #7] d7 0.006s} Ke2 {[%eval #6] d126 0.025s}
+107. Qd3+ {[%eval #5] d5 0.000s} Kf2 {[%eval #4] d126 0.022s}
+108. Rd2+ {[%eval #3] d4 0.000s} Ke1 {[%eval #2] d126 0.020s}
+109. Qe2# {[%eval #1] d4 0.000s} 1-0

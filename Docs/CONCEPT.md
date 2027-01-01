@@ -1,6 +1,8 @@
-# Shamata NNUE — Concept-, Architectuur- & Visiedocument (`v1.0.0`)
+# Shamata NNUE — Concept-, Architectuur- & Visiedocument (`v1.1.0`)
 
 > **Doel van dit document:** Dit document legt het volledige concept, de architectuur, de trainingspijplijn, het `SHAMATA_JSON`-contract en de ontwerpprincipes van **Shamata NNUE** uitputtend vast. Het fungeert als **kompas en bewaker** naast het zustercharter van de GUI ([SHAMATA_CONCEPT.md](../../Shamata/SHAMATA_CONCEPT.md)) zodat engine, netwerktraining en Studio-werkbank één samenhangend geheel vormen.
+>
+> **Kernidentiteit (`v1.1.0`):** *Op het bord:* **Dynamic, positional fighting chess** · *Van binnen:* **From-scratch Rust, 100% original self-taught NNUE** *(eigen `0.20.0` HCE-bootstrap; 100% pure RL vanaf `gen11`, nul externe engines/gewichten)* · *Voor de speler:* **Human-aware & explainable**.
 
 ---
 
@@ -19,6 +21,10 @@ De missie van Shamata NNUE is bewust **tweeledig**:
 
 > [!IMPORTANT]
 > **Kernprincipe:** Shamata's `HumanMode` op volle Super-GM-sterkte maakt **géén** kunstmatige blunders. Het gebruikt exact dezelfde krachtige NNUE-zoekkern om binnen een strikte kwaliteitsband (`GM_MAX_DROP_CP = 12 cp`) tussen vrijwel gelijkwaardige topzetten de meest robuuste, menselijk lastige en profylactische zet te kiezen.
+
+> [!NOTE]
+> **Strategisch Kompas (`2027-01-01`, expliciet gebruikersbesluit):** *"De motor is nu beresterk genoeg — nu gaan we weer bouwen aan wat Shamata écht bijzonder maakt!"*
+> **`v1.1.0` is lokaal afgerond** (PGO/SIMD `2.121M nps`, Search Wave 5 `+50.74 ± 34.65 Elo` vs `v1.0.0` `LOS 99.83%`, `gen15` `41.27M` gearchiveerd → `101.35M` totaal RL-corpus, `24/24 normal` `8.0/24` vs `Berserk 4.5.1` op `3'+3"`). Daarmee stopt de pure Elo-wedloop als hoofdprioriteit; de primaire focus schuift terug naar Shamata's onderscheidende kern: **Shamata GUI**, realistische menselijke sparring, uitlegbare analyse/commentaar (`SHAMATA_JSON`, NNUE-heatmap, keerpunten) en de community. `Search Wave 6 (Zero-Datagen)` en zwaardere architectuursprongen (`v1.2.0` `HL=1024` / `v2.0.0` `SHNN v3b`) blijven bewaard als **optionele reserve** op expliciet verzoek.
 
 ---
 

@@ -39,6 +39,7 @@ pub struct UndoInfo {
     pub castling: u8,
     pub ep_square: Option<u8>,
     pub halfmove: u16,
+    pub plies_from_null: u16,
     pub hash: u64,
 }
 
@@ -52,6 +53,7 @@ pub struct Board {
     pub castling: u8,
     pub ep_square: Option<u8>,
     pub halfmove: u16,
+    pub plies_from_null: u16,
     pub fullmove: u16,
     pub hash: u64,
     pub phase: i32,
@@ -74,6 +76,7 @@ impl Board {
             castling: 0,
             ep_square: None,
             halfmove: 0,
+            plies_from_null: u16::MAX,
             fullmove: 1,
             hash: 0,
             phase: 0,
@@ -556,10 +559,11 @@ impl Board {
     /// Returns true if the current position has already occurred within the reversible window.
     pub fn is_repetition(&self) -> bool {
         let len = self.history.len();
-        if len < 5 || self.halfmove < 4 {
+        let max_back =
+            (self.halfmove.min(self.plies_from_null) as usize).min(len.saturating_sub(1));
+        if len < 5 || max_back < 4 {
             return false;
         }
-        let max_back = (self.halfmove as usize).min(len - 1);
         let mut back = 2;
         while back <= max_back {
             if self.history[len - 1 - back] == self.hash {
@@ -575,10 +579,11 @@ impl Board {
     /// - Returns `true` on an actual 3-fold repetition (`>= 2` prior matches) when counting pre-root game history.
     pub fn is_search_repetition(&self, ply: usize) -> bool {
         let len = self.history.len();
-        if len < 5 || self.halfmove < 4 {
+        let max_back =
+            (self.halfmove.min(self.plies_from_null) as usize).min(len.saturating_sub(1));
+        if len < 5 || max_back < 4 {
             return false;
         }
-        let max_back = (self.halfmove as usize).min(len - 1);
         let mut hits = 0u8;
         let mut back = 2;
         while back <= max_back {
@@ -682,6 +687,7 @@ impl Board {
             castling: self.castling,
             ep_square: self.ep_square,
             halfmove: self.halfmove,
+            plies_from_null: self.plies_from_null,
             hash: self.hash,
         };
 
@@ -697,6 +703,7 @@ impl Board {
         } else {
             self.halfmove + 1
         };
+        self.plies_from_null = self.plies_from_null.saturating_add(1);
 
         if let Some(cap) = cap_piece {
             self.remove_piece(them, cap, to);
@@ -775,6 +782,7 @@ impl Board {
         self.castling = undo.castling;
         self.ep_square = undo.ep_square;
         self.halfmove = undo.halfmove;
+        self.plies_from_null = undo.plies_from_null;
 
         let from = mv.from_sq();
         let to = mv.to_sq();
@@ -823,23 +831,26 @@ impl Board {
         self.hash = undo.hash;
     }
 
-    pub fn make_null_move(&mut self) -> (Option<u8>, u64) {
+    pub fn make_null_move(&mut self) -> (Option<u8>, u64, u16) {
         let prev_ep = self.ep_square;
         let prev_hash = self.hash;
+        let prev_plies = self.plies_from_null;
         if let Some(ep) = self.ep_square.take() {
             self.hash ^= ZOBRIST.ep_file[file_of(ep) as usize];
         }
         self.side = self.side.opposite();
         self.hash ^= ZOBRIST.side;
+        self.plies_from_null = 0;
         self.history.push(self.hash);
-        (prev_ep, prev_hash)
+        (prev_ep, prev_hash, prev_plies)
     }
 
-    pub fn unmake_null_move(&mut self, prev_ep: Option<u8>, prev_hash: u64) {
+    pub fn unmake_null_move(&mut self, prev_ep: Option<u8>, prev_hash: u64, prev_plies: u16) {
         self.history.pop();
         self.side = self.side.opposite();
         self.ep_square = prev_ep;
         self.hash = prev_hash;
+        self.plies_from_null = prev_plies;
     }
 
     pub fn to_fen(&self) -> String {
@@ -1052,12 +1063,12 @@ mod tests {
         assert_eq!(orig_hash, board.compute_hash());
 
         // Null-move clears ep_square and flips side, then unmake_null_move restores both hashes
-        let (prev_ep, prev_hash) = board.make_null_move();
+        let (prev_ep, prev_hash, prev_plies) = board.make_null_move();
         assert_eq!(board.ep_square, None);
         assert_eq!(board.hash, board.compute_hash());
         assert_ne!(board.hash, orig_hash);
         assert_ne!(crate::book::polyglot_hash(&board), orig_poly);
-        board.unmake_null_move(prev_ep, prev_hash);
+        board.unmake_null_move(prev_ep, prev_hash, prev_plies);
         assert_eq!(board.ep_square, Some(17)); // b3
         assert_eq!(board.hash, orig_hash);
         assert_eq!(crate::book::polyglot_hash(&board), orig_poly);
@@ -1070,9 +1081,9 @@ mod tests {
             let child_poly = crate::book::polyglot_hash(&board);
             assert_ne!(child_poly, 0);
             if !board.in_check(board.side) {
-                let (ep2, h2) = board.make_null_move();
+                let (ep2, h2, p2) = board.make_null_move();
                 assert_eq!(board.hash, board.compute_hash());
-                board.unmake_null_move(ep2, h2);
+                board.unmake_null_move(ep2, h2, p2);
                 assert_eq!(crate::book::polyglot_hash(&board), child_poly);
             }
             board.unmake_move(mv, undo);
@@ -1236,5 +1247,49 @@ mod tests {
 
         // Duplicate same-side Shredder rights rejected
         assert!(Board::from_fen("4k3/8/8/8/8/8/8/RR1K4 w AB - 0 1").is_err());
+    }
+
+    #[test]
+    fn null_move_blocks_false_search_repetition() {
+        crate::attacks::init_attacks();
+        let mut board = Board::from_fen("r3k2r/8/8/8/8/8/8/R3K2R w - - 6 10").unwrap();
+        let h0 = board.hash;
+        assert_eq!(board.plies_from_null, u16::MAX);
+
+        // m1 -> NULL -> m1^-1 -> NULL reproduces h0 across null moves (must NOT report repetition!)
+        let m1 = board.parse_uci_move("a1b1").unwrap();
+        let u1 = board.make_move(m1).unwrap();
+        let (ep1, nh1, p1) = board.make_null_move();
+        let m2 = board.parse_uci_move("b1a1").unwrap();
+        let u2 = board.make_move(m2).unwrap();
+        let (ep2, nh2, p2) = board.make_null_move();
+        assert_eq!(board.hash, h0);
+        assert_eq!(board.plies_from_null, 0);
+        assert!(!board.is_search_repetition(4));
+        assert!(!board.is_repetition());
+
+        // Unmaking all 4 restores plies_from_null completely
+        board.unmake_null_move(ep2, nh2, p2);
+        board.unmake_move(m2, u2);
+        board.unmake_null_move(ep1, nh1, p1);
+        board.unmake_move(m1, u1);
+        assert_eq!(board.hash, h0);
+        assert_eq!(board.plies_from_null, u16::MAX);
+
+        // Genuine 2-fold search repetition without null moves still triggers true
+        let w1 = board.parse_uci_move("a1b1").unwrap();
+        let uw1 = board.make_move(w1).unwrap();
+        let b1 = board.parse_uci_move("a8b8").unwrap();
+        let ub1 = board.make_move(b1).unwrap();
+        let w2 = board.parse_uci_move("b1a1").unwrap();
+        let uw2 = board.make_move(w2).unwrap();
+        let b2 = board.parse_uci_move("b8a8").unwrap();
+        let ub2 = board.make_move(b2).unwrap();
+        assert_eq!(board.hash, h0);
+        assert!(board.is_search_repetition(4));
+        board.unmake_move(b2, ub2);
+        board.unmake_move(w2, uw2);
+        board.unmake_move(b1, ub1);
+        board.unmake_move(w1, uw1);
     }
 }

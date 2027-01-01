@@ -103,6 +103,7 @@ pub struct BotConfig {
     pub draw_accept_min_move: u16,
     pub draw_accept_max_cp: i32,
     pub allow_resign: bool,
+    pub allow_resign_vs_bots: bool,
     pub resign_min_move: u16,
     pub resign_threshold_cp: i32,
     pub resign_consecutive_moves: usize,
@@ -174,6 +175,7 @@ impl Default for BotConfig {
             draw_accept_min_move: 20,
             draw_accept_max_cp: 0,
             allow_resign: false,
+            allow_resign_vs_bots: true,
             resign_min_move: 25,
             resign_threshold_cp: 900,
             resign_consecutive_moves: 3,
@@ -887,6 +889,28 @@ pub fn evaluate_challenge(
     }
 
     Ok(())
+}
+
+#[inline]
+fn update_resign_streak(
+    cfg: &BotConfig,
+    is_bot_opponent: bool,
+    fullmove: u16,
+    piece_count: u32,
+    our_eval_cp: i32,
+    prev_streak: usize,
+) -> Option<usize> {
+    let resign_enabled = cfg.allow_resign || (is_bot_opponent && cfg.allow_resign_vs_bots);
+    if !resign_enabled || fullmove < cfg.resign_min_move {
+        return None;
+    }
+    let proven_loss = our_eval_cp <= -shamata::tt::MATE_THRESHOLD;
+    let tb_safe = piece_count > 7 || proven_loss;
+    if tb_safe && our_eval_cp <= -cfg.resign_threshold_cp {
+        Some(prev_streak + 1)
+    } else {
+        None
+    }
 }
 
 /// GM-etiquette draw decision: accept draw offers only from `draw_accept_min_move` (default 20)
@@ -1952,6 +1976,7 @@ fn run_game_session(
     }
 
     let mut is_rated = rated_hint;
+    let mut is_bot_opponent = false;
     let mut is_chess960 = false;
     let mut our_color = Color::White;
     let mut initial_fen = "startpos".to_string();
@@ -2089,6 +2114,7 @@ fn run_game_session(
                         ),
                     };
                     is_rated = parsed.rated.unwrap_or(rated_hint);
+                    is_bot_opponent = opponent_is_bot;
                     cfg = base_cfg.resolve_for_opponent(
                         opponent_is_bot,
                         is_rated,
@@ -2600,22 +2626,28 @@ fn run_game_session(
                 }
             }
 
-            // 4. Optional resign etiquette (`allow_resign = false` by default)
-            if cfg.allow_resign && board.fullmove >= cfg.resign_min_move {
-                if our_eval_cp <= -cfg.resign_threshold_cp {
-                    bad_eval_streak += 1;
-                    if bad_eval_streak >= cfg.resign_consecutive_moves {
-                        println!(
-                            "  [ETIQUETTE] Resigning at move {} (eval {:+} cp for {} moves).",
-                            board.fullmove, our_eval_cp, bad_eval_streak
-                        );
-                        if client.resign_game(&game_id).is_ok() {
-                            break 'stream_loop;
-                        }
+            // 4. Optional resign etiquette (humans stay `allow_resign = false`; BOTs default `allow_resign_vs_bots = true`, TB-safe)
+            let piece_count = board.all_occupied.count_ones();
+            if let Some(next_streak) = update_resign_streak(
+                &cfg,
+                is_bot_opponent,
+                board.fullmove,
+                piece_count,
+                our_eval_cp,
+                bad_eval_streak,
+            ) {
+                bad_eval_streak = next_streak;
+                if bad_eval_streak >= cfg.resign_consecutive_moves {
+                    println!(
+                        "  [ETIQUETTE] Resigning at move {} (eval {:+} cp for {} moves, bot={}, pieces={}).",
+                        board.fullmove, our_eval_cp, bad_eval_streak, is_bot_opponent, piece_count
+                    );
+                    if client.resign_game(&game_id).is_ok() {
+                        break 'stream_loop;
                     }
-                } else {
-                    bad_eval_streak = 0;
                 }
+            } else {
+                bad_eval_streak = 0;
             }
 
             // 5. Submit move to Lichess & log rich telemetry
@@ -2889,12 +2921,13 @@ fn main() {
         }
     );
     println!(
-        "  Etiquette   : greeting={} | abort_unstarted={}s | draw>=m{} (<={:+} cp) | resign={}",
+        "  Etiquette   : greeting={} | abort_unstarted={}s | draw>=m{} (<={:+} cp) | resign={} (vs_bots={})",
         cfg.greeting,
         cfg.abort_unstarted_sec,
         cfg.draw_accept_min_move,
         cfg.draw_accept_max_cp,
-        cfg.allow_resign
+        cfg.allow_resign,
+        cfg.allow_resign_vs_bots
     );
     println!(
         "  Telemetry   : {}",
@@ -3614,6 +3647,7 @@ mod tests {
         assert!(cfg.ponder);
         assert!(cfg.greeting);
         assert!(!cfg.allow_resign);
+        assert!(cfg.allow_resign_vs_bots);
         assert_eq!(cfg.abort_unstarted_sec, 45);
         assert_eq!(cfg.draw_accept_min_move, 20);
         assert_eq!(cfg.draw_accept_max_cp, 0);
@@ -4279,5 +4313,27 @@ mod tests {
             post.mailbox[3],
             Some((Color::White, shamata::types::Piece::Rook))
         );
+    }
+
+    #[test]
+    fn allow_resign_vs_bots_is_tb_safe_and_never_resigns_humans() {
+        let cfg = BotConfig::default();
+        assert!(!cfg.allow_resign);
+        assert!(cfg.allow_resign_vs_bots);
+
+        // Human opponent: never resigns when allow_resign = false
+        assert_eq!(update_resign_streak(&cfg, false, 30, 14, -950, 2), None);
+        // BOT before move 25: never resigns
+        assert_eq!(update_resign_streak(&cfg, true, 24, 14, -950, 2), None);
+        // BOT in <= 7-piece TB endgame without proven mate: waits for TB/mate
+        assert_eq!(update_resign_streak(&cfg, true, 30, 7, -950, 2), None);
+        // BOT in <= 7-piece TB endgame WITH proven forced mate: allowed to resign cleanly
+        assert_eq!(update_resign_streak(&cfg, true, 30, 5, -28_500, 2), Some(3));
+        // BOT on move 25+, >7 pieces, -950 cp x3: triggers resign on 3rd consecutive move
+        assert_eq!(update_resign_streak(&cfg, true, 25, 14, -950, 0), Some(1));
+        assert_eq!(update_resign_streak(&cfg, true, 26, 14, -950, 1), Some(2));
+        assert_eq!(update_resign_streak(&cfg, true, 27, 14, -950, 2), Some(3));
+        // Recovery resets streak
+        assert_eq!(update_resign_streak(&cfg, true, 28, 14, -400, 2), None);
     }
 }

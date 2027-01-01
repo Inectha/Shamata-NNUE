@@ -21,6 +21,7 @@ pub struct TtEntry {
     pub score: i16,
     pub depth: u8,
     pub flag: u8,
+    pub tt_pv: bool,
 }
 
 struct AtomicTtSlot {
@@ -38,22 +39,24 @@ impl AtomicTtSlot {
 }
 
 #[inline(always)]
-fn pack_data(mv: u16, score: i16, depth: u8, flag: u8, age: u8) -> u64 {
+fn pack_data(mv: u16, score: i16, depth: u8, flag: u8, age: u8, tt_pv: bool) -> u64 {
     (mv as u64)
         | (((score as u16) as u64) << 16)
         | ((depth as u64) << 32)
         | ((flag as u64) << 40)
         | ((age as u64) << 48)
+        | (u64::from(tt_pv) << 56)
 }
 
 #[inline(always)]
-fn unpack_data(data: u64) -> (u16, i16, u8, u8, u8) {
+fn unpack_data(data: u64) -> (u16, i16, u8, u8, u8, bool) {
     let mv = (data & 0xFFFF) as u16;
     let score = ((data >> 16) & 0xFFFF) as u16 as i16;
     let depth = ((data >> 32) & 0xFF) as u8;
     let flag = ((data >> 40) & 0xFF) as u8;
     let age = ((data >> 48) & 0xFF) as u8;
-    (mv, score, depth, flag, age)
+    let tt_pv = ((data >> 56) & 1) != 0;
+    (mv, score, depth, flag, age, tt_pv)
 }
 
 const BUCKET_SIZE: usize = 4;
@@ -84,7 +87,7 @@ pub struct TranspositionTable {
 
 impl TranspositionTable {
     pub fn new(mb: usize) -> Self {
-        let bytes = mb.clamp(1, 2048) * 1024 * 1024;
+        let bytes = mb.clamp(1, 16384) * 1024 * 1024;
         let bucket_size = std::mem::size_of::<TtBucket>().max(64);
         let raw_count = (bytes / bucket_size).max(256);
         let count =
@@ -140,7 +143,7 @@ impl TranspositionTable {
             let data = slot.data.load(Ordering::Relaxed);
             let key_xor = slot.key_xor_data.load(Ordering::Relaxed);
             if (key_xor ^ data) == key {
-                let (mv, score, depth, flag, _) = unpack_data(data);
+                let (mv, score, depth, flag, _, tt_pv) = unpack_data(data);
                 if flag != TT_NONE {
                     return Some(TtEntry {
                         key,
@@ -148,6 +151,7 @@ impl TranspositionTable {
                         score,
                         depth,
                         flag,
+                        tt_pv,
                     });
                 }
             }
@@ -157,6 +161,21 @@ impl TranspositionTable {
 
     #[inline(always)]
     pub fn store(&self, key: u64, depth: u8, score: i32, flag: u8, mv: Move, ply: i32) {
+        self.store_pv(key, depth, score, flag, mv, ply, false);
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_pv(
+        &self,
+        key: u64,
+        depth: u8,
+        score: i32,
+        flag: u8,
+        mv: Move,
+        ply: i32,
+        tt_pv: bool,
+    ) {
         let idx = (key as usize) & self.mask;
         let bucket = &self.buckets[idx];
         let cur_gen = self.generation.load(Ordering::Relaxed);
@@ -165,6 +184,7 @@ impl TranspositionTable {
         let mut empty_idx: Option<usize> = None;
         let mut worst_priority = i32::MAX;
         let mut preserved_mv = 0u16;
+        let mut preserved_pv = false;
         let mut found_same_key = false;
         let mut matched_old_data = 0u64;
 
@@ -172,7 +192,7 @@ impl TranspositionTable {
             let old_data = slot.data.load(Ordering::Relaxed);
             let old_key_xor = slot.key_xor_data.load(Ordering::Relaxed);
             let old_key = old_key_xor ^ old_data;
-            let (old_mv, _, old_depth, old_flag, old_gen) = unpack_data(old_data);
+            let (old_mv, _, old_depth, old_flag, old_gen, old_pv) = unpack_data(old_data);
 
             if old_flag == TT_NONE {
                 if empty_idx.is_none() {
@@ -186,6 +206,7 @@ impl TranspositionTable {
                 if old_gen != cur_gen || depth + 2 >= old_depth || flag == TT_EXACT {
                     replace_idx = i;
                     preserved_mv = old_mv;
+                    preserved_pv = old_pv;
                     found_same_key = true;
                     matched_old_data = old_data;
                     break;
@@ -213,12 +234,14 @@ impl TranspositionTable {
         }
 
         let best_mv = if mv != Move::NONE { mv.0 } else { preserved_mv };
+        let final_pv = tt_pv || (found_same_key && preserved_pv);
         let new_data = pack_data(
             best_mv,
             score_to_tt(score, ply) as i16,
             depth,
             flag,
             cur_gen,
+            final_pv,
         );
         if found_same_key && matched_old_data == new_data {
             // Identical entry already stored: skip both atomic stores to avoid
@@ -237,7 +260,7 @@ impl TranspositionTable {
         for bucket in &self.buckets[..sample_buckets] {
             for slot in &bucket.slots {
                 let data = slot.data.load(Ordering::Relaxed);
-                let (_, _, _, flag, gen) = unpack_data(data);
+                let (_, _, _, flag, gen, _) = unpack_data(data);
                 if flag != TT_NONE && gen == cur_gen {
                     used += 1;
                 }
@@ -293,5 +316,28 @@ mod tests {
         assert_eq!(first.flag, second.flag);
         assert_eq!(second.mv, mv.0);
         assert_eq!(second.score, 42);
+    }
+
+    #[test]
+    fn tt_pv_bit56_roundtrips_and_is_preserved() {
+        let tt = TranspositionTable::new(1);
+        let key = 0xCAFE_BABE_1234_5678;
+        let mv = Move::new(12, 28, Move::FLAG_QUIET);
+
+        tt.store_pv(key, 8, 77, TT_EXACT, mv, 2, true);
+        let e1 = tt.probe(key).expect("entry stored with tt_pv");
+        assert!(e1.tt_pv);
+        assert_eq!(e1.depth, 8);
+        assert_eq!(e1.score, 77);
+        assert_eq!(e1.flag, TT_EXACT);
+        assert_eq!(e1.mv, mv.0);
+
+        // Deeper non-PV overwrite preserves tt_pv=true flag
+        tt.store_pv(key, 10, 88, TT_LOWER, mv, 2, false);
+        let e2 = tt.probe(key).expect("entry overwritten");
+        assert!(e2.tt_pv, "tt_pv bit56 must persist across same-key update");
+        assert_eq!(e2.depth, 10);
+        assert_eq!(e2.score, 88);
+        assert_eq!(e2.flag, TT_LOWER);
     }
 }

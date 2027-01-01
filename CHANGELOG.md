@@ -3,6 +3,35 @@
 All notable changes to **Shamata NNUE** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and uses **Release Candidates** (`-rc.N`) before promoting stable releases.
 
+## [1.1.0] - 2027-01-01
+
+### Search Wave 5, LLVM-PGO Speed Multiplier, Bug-Hunt Hardening, CEDR Validation & Interactive Product Hub
+- **Bug-Hunt & Correctness Fixes (`+36.62 ± 37.32 Elo` cumulative in `v1.0.1-rc` vs `v1.0.0`, `LOS 97.41%`):**
+  - `A1` (`proven_mate` `d=1` guard + `tt_mate_ok`, **`+15.65 ± 20.13 Elo`**, `LOS 93.66%`): eliminated spurious `d=1 +M(>=2)` search aborts (`0` across all `266` `v1.1.0` E2 + Berserk games vs `292` in `v1.0.0`).
+  - `C1` (`plies_from_null`, `+2.32 Elo`) and `C2` (pre-move pruning: separated `quiet_moves_searched` LMP, `defends_danger_king`, `!cap_gives_direct_check`, multi-queen `opp_queens`, **`+5.65 Elo`**, `-8.93%` nodes).
+  - `D` (`helper multi_pv=1`, `forced_single d=2..4`, NMP/SE state save, `qply>=8` mate check, `Hash` max **`16384`**, **`Clear Hash`** button, `UCI_Elo` max **`3400`**, `ponderhit movestogo`, negative clock clamp, `movetime` overhead, `+4.05 Elo`).
+  - `B2` (smooth `2.5s–15s` budget ramp in `src/uci.rs`, **`+24.36 ± 33.99 Elo`**, `LOS 92.13%` @ `5+0.05`).
+- **Sprint 1 — SIMD, Zero-Copy, LLVM-PGO & Release-Matrix Fixes (non-functional, exact `0` node drift):**
+  - Static attacks/SIMD dispatch, zero-copy null-move aliasing (`DirtyPerspV2::None`), `feature_weights` prefetch + register-blocked AVX2, pairwise `i64` reduction + all-`±127` parity tests (`avx2 == scalar-nnue`).
+  - Verified LLVM-PGO (`x86-64-v3`) locally and wired into `.github/workflows/release.yml` (incl. `macOS-arm64-neon` fix, `bench`/`eval_net` smoke-check, generic `nets/manifest.json` + SHA-256).
+  - Final `release/shamata-1.1.0.exe` `bench 9 1`: **`1,565,385` nodes @ `2,121,117 nps` median** (`[1,981,500 / 2,121,117 / 2,147,304]`, **`+22.3%`** vs `1.0.0-base`, **`1.39×`** vs `scalar-nnue` `1,527,204 nps`); **`bench 11 4` (4T SMP): `7,283,973 nps` (`+84.6%` vs `1.0.0`)**.
+- **Search Wave 5 (`src/search.rs`, `src/tt.rs` — atomic patches on embedded `gen13_v2.nnue`):**
+  - **Kept:** `Wave 5b` 4-stage `MovePicker` (`+15.06 ± 21.11 Elo`, `LOS 91.96%`, `+3.1%` NPS), `Wave 5c` `tt_pv` in `TtSlot` bit 56 (`+5.21 ± 19.38 Elo`, `LOS 70.12%`), `Wave 5e` zero-alloc `MAX_PLY=96, MAX_DEPTH=90, PV_WIDTH=64` in `SearchMemory` (`+6.08 ± 24.88 Elo`, `LOS 68.44%`, `+2.2%` NPS).
+  - **Reverted honestly:** `Wave 5a` per-move `Box<pv_table>` (`-18.55 Elo`), `Wave 5d` `ContHist c6` (`-9.27 Elo`).
+- **Hardening & Opt-In Tooling:**
+  - Added `nbnwom9j_m28_and_no_spurious_d1_0ms_mate` regression test (`src/search.rs`), `allow_resign_vs_bots = true` (TB-safe; humans stay `allow_resign = false`) + `max_rating_diff = 300` (`src/bin/shamata_lichess.rs`, `lichess.toml`), and `--max-score` + `piece_count > 5` win-streak guard (`src/bin/datagen.rs`).
+  - Expanded `--features spsa` to 20 zero-cost params (`src/search.rs`, `src/uci.rs`, `tools/spsa_tune.py`); `SPSA-v2` (`1,600g` train, `+2.61 ± 25.00 Elo` OOS `LOS 58.11% < 65%` gate) cleanly reverted defaults to `w5e`/`SPSA-v1`.
+- **`gen15` Pure-RL Corpus (`41.27M` Archived — `gen13_v2` Retained):**
+  - Upgraded `tools/train_gpu.py` with `--lr-schedule wsd`, `--wdl-lambda-end`, `--val-wdl-lambda`, `--swa-epochs`.
+  - Generated `41,272,238` spotless pure-RL positions (`12k` nodes, `--max-score 1200`, `12.50%` Chess960, `1.97%` `hm>=24`) bringing the total in-house corpus to **`101.35M`** positions.
+  - `gen15_v2` (`81.08M` replay) scored `+13.03 ± 25.32 Elo` (`400g` STC `2+0.02`) but `-5.21 ± 30.33 Elo` (`200g` LTC `10+0.1`), confirming `HL=768` saturation on 1× GTX 1660 SUPER → **`nets/gen13_v2.nnue` (`58.37M`) cleanly retained `<embedded>`**; `gen15` archived on local disk for optional `v1.2.0` (`SHNN v2p HL=1024`).
+- **Cumulative, Forfeit & CEDR-Tempo Validation:**
+  - `v1.1.0` vs `v1.0.0` (`200g @ 2+0.02`, `spsa_oos.epd`): **`+50.74 ± 34.65 Elo`** (`+78 =73 -49`, `57.25%`, **`LOS 99.83%`**, `200/200 normal`, `0` `d=1 +M(>=2)`).
+  - `40/15` (`40g`): **`+52.51 ± 71.14 Elo`** (`+13 =20 -7`, `LOS 93.20%`, `40/40 normal`); `40/240` (`2g`): `1-1` (`2/2 normal`); `4T vs 1T` (`40g @ 3+0.03`): **`+190.85 ± 65.54 Elo`** (`75.00%`, `LOS 100.00%`); `HumanGM` vs `Objective` (`200g @ 5+0.05`): `-22.62 ± 32.41 Elo` (`200/200 normal`, `0` collapse).
+  - **24g CEDR-tempo vs `Berserk 4.5.1` (`3339` CCRL ref, `3'+3"`, `1T`, `Hash=256`, `Ponder=false`, `openings.epd`, no TB):** **`8.0 / 24` (`33.33%`, `+5 =6 -13`, `-120.41 ± 70.21 Elo`, `24/24 normal`, `0` forfeits/illegal/crashes)**. Non-mate technical depth gap `-5.97 ply` overall (`-5.96 ply` move `45+`).
+- **Product Hub & Interactive PGN Viewer (`Docs/index.html`, `Docs/viewer.js`, `Docs/games/*.pgn`):**
+  - Updated `README.md` and `Docs/index.html` with the 3-part identity slogan, Chess Engines Diary quote (29 Dec 2026), Two Pillars (*Mature Engine* vs *Active WIP Exploring Other Features*), honest 1-PC hardware/Elo story, and a zero-dependency GPL-3.0 interactive PGN viewer (`script-src 'self'`, `file://`-safe, clickable dual-line ±1000 cp eval graph, single-game `[%eval]` `.pgn` export for Shamata Desktop Studio).
+
 ## [1.0.0] - 2026-12-28
 
 ### CCRL Maturity, Multi-Arch SIMD, `SHNN v3` Runtime, Out-of-Sample SPSA & Multi-OS Release Matrix

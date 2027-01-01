@@ -777,7 +777,7 @@ fn probe_null_move_threat(
     }
     let threat_tt = TranspositionTable::new(1);
     let mut mem = Box::new(SearchMemory::new());
-    let (old_ep, old_hash) = board.make_null_move();
+    let (old_ep, old_hash, old_plies) = board.make_null_move();
     nodes.store(0, Ordering::Relaxed);
     let res = {
         let mut s = Searcher::new_with_mem(
@@ -799,7 +799,7 @@ fn probe_null_move_threat(
         s.pin_nnue(Arc::clone(pinned_net));
         s.search(board, None)
     };
-    board.unmake_null_move(old_ep, old_hash);
+    board.unmake_null_move(old_ep, old_hash, old_plies);
     let threat_swing = res.score.saturating_add(root_score);
     if res.best_move != Move::NONE && (threat_swing >= 80 || res.score > MATE_THRESHOLD) {
         Some(res.best_move)

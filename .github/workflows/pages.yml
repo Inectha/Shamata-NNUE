@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'Docs/index.html'
+      - 'Docs/viewer.js'
+      - 'Docs/games/**'
       - 'assets/shamata-nnue-logo.png'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
@@ -30,10 +32,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Validate viewer JS & PGN assets
+        run: |
+          node --check Docs/viewer.js
+          ls Docs/games/*.pgn | grep -q .
+
       - name: Stage static site
         run: |
-          mkdir -p _site
+          mkdir -p _site/games
           cp Docs/index.html _site/index.html
+          cp Docs/viewer.js _site/viewer.js
+          cp Docs/games/*.pgn _site/games/
           cp assets/shamata-nnue-logo.png _site/shamata-nnue-logo.png
 
       - name: Upload Pages artifact

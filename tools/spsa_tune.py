@@ -42,6 +42,18 @@ DEFAULT_PARAMS: list[SpsaParam] = [
     SpsaParam("SpsaLmrBase", 58.0, 35, 80, 4.0, 1.5),
     SpsaParam("SpsaLmrDiv", 254.0, 190, 310, 10.0, 1.5),
     SpsaParam("SpsaHistLmrDiv", 839.0, 500, 1200, 50.0, 1.5),
+    SpsaParam("SpsaNmpEvalDiv", 220.0, 140, 320, 18.0, 1.5),
+    SpsaParam("SpsaLmpBase", 3.0, 2, 6, 1.0, 1.0),
+    SpsaParam("SpsaHistPruneMult", 5500.0, 3000, 8500, 450.0, 1.5),
+    SpsaParam("SpsaCapSeeMult", 90.0, 50, 140, 10.0, 1.5),
+    SpsaParam("SpsaSeMarginMult", 200.0, 120, 300, 18.0, 1.5),
+    SpsaParam("SpsaDoubleExtMargin", 180.0, 100, 280, 18.0, 1.5),
+    SpsaParam("SpsaTtPvLmrBonus", 512.0, 128, 896, 64.0, 1.5),
+    SpsaParam("SpsaAspDelta", 25.0, 12, 45, 4.0, 1.5),
+    SpsaParam("SpsaHistBonusMult", 16.0, 10, 26, 2.0, 1.2),
+    SpsaParam("SpsaHistBonusMax", 2048.0, 1200, 3000, 180.0, 1.5),
+    SpsaParam("SpsaCorrWeightMax", 64.0, 32, 112, 8.0, 1.5),
+    SpsaParam("SpsaTmInstabPct", 150.0, 125, 185, 8.0, 1.5),
 ]
 
 SCORE_RE = re.compile(

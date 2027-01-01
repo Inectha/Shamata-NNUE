@@ -13,8 +13,6 @@
 //!     - `NEON` (4 `int32x4_t` accumulators -> 96 elements/lane): `1_585_569_600 < i32::MAX`
 //! - Final horizontal reduction in `i64`.
 
-use std::sync::OnceLock;
-
 use super::{EVAL_SCALE, HL, QA, QB};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,48 +37,96 @@ impl SimdTier {
     }
 }
 
-static DETECTED_SIMD: OnceLock<SimdTier> = OnceLock::new();
+#[cfg(all(
+    not(feature = "scalar-nnue"),
+    not(target_arch = "aarch64"),
+    not(all(
+        target_arch = "x86_64",
+        feature = "avx512",
+        target_feature = "avx512bw",
+        target_feature = "avx512f",
+        target_feature = "avx2"
+    )),
+    not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(all(target_arch = "x86_64", feature = "avx512")),
+        target_feature = "avx2"
+    ))
+))]
+static DETECTED_SIMD: std::sync::OnceLock<SimdTier> = std::sync::OnceLock::new();
 
-#[inline]
+#[inline(always)]
 pub fn detected_simd_tier() -> SimdTier {
-    *DETECTED_SIMD.get_or_init(|| {
-        #[cfg(feature = "scalar-nnue")]
-        {
-            SimdTier::Scalar
-        }
-        #[cfg(all(not(feature = "scalar-nnue"), target_arch = "aarch64"))]
-        {
-            SimdTier::Neon
-        }
-        #[cfg(all(
-            not(feature = "scalar-nnue"),
-            any(target_arch = "x86", target_arch = "x86_64")
-        ))]
-        {
-            #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-            if std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("avx512f")
-                && std::arch::is_x86_feature_detected!("avx512bw")
+    #[cfg(feature = "scalar-nnue")]
+    {
+        SimdTier::Scalar
+    }
+    #[cfg(all(not(feature = "scalar-nnue"), target_arch = "aarch64"))]
+    {
+        SimdTier::Neon
+    }
+    #[cfg(all(
+        not(feature = "scalar-nnue"),
+        target_arch = "x86_64",
+        feature = "avx512",
+        target_feature = "avx512bw",
+        target_feature = "avx512f",
+        target_feature = "avx2"
+    ))]
+    {
+        SimdTier::Avx512
+    }
+    #[cfg(all(
+        not(feature = "scalar-nnue"),
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(all(target_arch = "x86_64", feature = "avx512")),
+        target_feature = "avx2"
+    ))]
+    {
+        SimdTier::Avx2
+    }
+
+    #[cfg(all(
+        not(feature = "scalar-nnue"),
+        not(target_arch = "aarch64"),
+        not(all(
+            target_arch = "x86_64",
+            feature = "avx512",
+            target_feature = "avx512bw",
+            target_feature = "avx512f",
+            target_feature = "avx2"
+        )),
+        not(all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            not(all(target_arch = "x86_64", feature = "avx512")),
+            target_feature = "avx2"
+        ))
+    ))]
+    {
+        *DETECTED_SIMD.get_or_init(|| {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             {
-                return SimdTier::Avx512;
+                #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                if std::arch::is_x86_feature_detected!("avx2")
+                    && std::arch::is_x86_feature_detected!("avx512f")
+                    && std::arch::is_x86_feature_detected!("avx512bw")
+                {
+                    return SimdTier::Avx512;
+                }
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    return SimdTier::Avx2;
+                }
+                if std::arch::is_x86_feature_detected!("sse4.1") {
+                    return SimdTier::Sse41;
+                }
+                SimdTier::Scalar
             }
-            if std::arch::is_x86_feature_detected!("avx2") {
-                return SimdTier::Avx2;
+            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+            {
+                SimdTier::Scalar
             }
-            if std::arch::is_x86_feature_detected!("sse4.1") {
-                return SimdTier::Sse41;
-            }
-            SimdTier::Scalar
-        }
-        #[cfg(all(
-            not(feature = "scalar-nnue"),
-            not(target_arch = "aarch64"),
-            not(any(target_arch = "x86", target_arch = "x86_64"))
-        ))]
-        {
-            SimdTier::Scalar
-        }
-    })
+        })
+    }
 }
 
 #[inline]
@@ -582,13 +628,18 @@ pub unsafe fn forward_avx2_n<const N: usize>(
         offset += 64;
     }
 
+    // Widen each pair of accumulators directly into `i64` to guarantee zero signed `i32`
+    // overflow even on adversarial all-±127 weights at `HL = 768` and `HL = 1024`.
     let sum01 = _mm256_add_epi32(sum0, sum1);
     let sum23 = _mm256_add_epi32(sum2, sum3);
-    let total = _mm256_add_epi32(sum01, sum23);
-
-    let mut lanes = [0i32; 8];
-    _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, total);
-    let dot_sum: i64 = lanes.iter().map(|&v| v as i64).sum();
+    let mut lanes01 = [0i32; 8];
+    let mut lanes23 = [0i32; 8];
+    _mm256_storeu_si256(lanes01.as_mut_ptr() as *mut __m256i, sum01);
+    _mm256_storeu_si256(lanes23.as_mut_ptr() as *mut __m256i, sum23);
+    let mut dot_sum = 0i64;
+    for i in 0..8 {
+        dot_sum += lanes01[i] as i64 + lanes23[i] as i64;
+    }
 
     scale_dot_to_cp(dot_sum, output_bias)
 }
@@ -702,15 +753,37 @@ pub unsafe fn update_add1_sub1_avx2_n<const N: usize>(
     let sub1_ptr = w_sub1.as_ptr();
     let mut offset = 0usize;
     while offset < N {
-        for k in (0..64).step_by(16) {
-            let s = _mm256_loadu_si256(src_ptr.add(offset + k) as *const __m256i);
-            let a = _mm256_loadu_si256(add1_ptr.add(offset + k) as *const __m256i);
-            let b = _mm256_loadu_si256(sub1_ptr.add(offset + k) as *const __m256i);
-            _mm256_storeu_si256(
-                dst_ptr.add(offset + k) as *mut __m256i,
-                _mm256_sub_epi16(_mm256_add_epi16(s, a), b),
-            );
-        }
+        let s0 = _mm256_loadu_si256(src_ptr.add(offset) as *const __m256i);
+        let s1 = _mm256_loadu_si256(src_ptr.add(offset + 16) as *const __m256i);
+        let s2 = _mm256_loadu_si256(src_ptr.add(offset + 32) as *const __m256i);
+        let s3 = _mm256_loadu_si256(src_ptr.add(offset + 48) as *const __m256i);
+
+        let a0 = _mm256_loadu_si256(add1_ptr.add(offset) as *const __m256i);
+        let a1 = _mm256_loadu_si256(add1_ptr.add(offset + 16) as *const __m256i);
+        let a2 = _mm256_loadu_si256(add1_ptr.add(offset + 32) as *const __m256i);
+        let a3 = _mm256_loadu_si256(add1_ptr.add(offset + 48) as *const __m256i);
+
+        let b0 = _mm256_loadu_si256(sub1_ptr.add(offset) as *const __m256i);
+        let b1 = _mm256_loadu_si256(sub1_ptr.add(offset + 16) as *const __m256i);
+        let b2 = _mm256_loadu_si256(sub1_ptr.add(offset + 32) as *const __m256i);
+        let b3 = _mm256_loadu_si256(sub1_ptr.add(offset + 48) as *const __m256i);
+
+        _mm256_storeu_si256(
+            dst_ptr.add(offset) as *mut __m256i,
+            _mm256_sub_epi16(_mm256_add_epi16(s0, a0), b0),
+        );
+        _mm256_storeu_si256(
+            dst_ptr.add(offset + 16) as *mut __m256i,
+            _mm256_sub_epi16(_mm256_add_epi16(s1, a1), b1),
+        );
+        _mm256_storeu_si256(
+            dst_ptr.add(offset + 32) as *mut __m256i,
+            _mm256_sub_epi16(_mm256_add_epi16(s2, a2), b2),
+        );
+        _mm256_storeu_si256(
+            dst_ptr.add(offset + 48) as *mut __m256i,
+            _mm256_sub_epi16(_mm256_add_epi16(s3, a3), b3),
+        );
         offset += 64;
     }
 }
@@ -739,21 +812,61 @@ pub unsafe fn update_add1_sub2_avx2_n<const N: usize>(
     let sub2_ptr = w_sub2.as_ptr();
     let mut offset = 0usize;
     while offset < N {
-        for k in (0..64).step_by(16) {
-            let mut r = _mm256_add_epi16(
-                _mm256_loadu_si256(src_ptr.add(offset + k) as *const __m256i),
-                _mm256_loadu_si256(add1_ptr.add(offset + k) as *const __m256i),
-            );
-            r = _mm256_sub_epi16(
-                r,
-                _mm256_loadu_si256(sub1_ptr.add(offset + k) as *const __m256i),
-            );
-            r = _mm256_sub_epi16(
-                r,
-                _mm256_loadu_si256(sub2_ptr.add(offset + k) as *const __m256i),
-            );
-            _mm256_storeu_si256(dst_ptr.add(offset + k) as *mut __m256i, r);
-        }
+        let mut r0 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset) as *const __m256i),
+        );
+        let mut r1 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset + 16) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset + 16) as *const __m256i),
+        );
+        let mut r2 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset + 32) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset + 32) as *const __m256i),
+        );
+        let mut r3 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset + 48) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset + 48) as *const __m256i),
+        );
+
+        r0 = _mm256_sub_epi16(
+            r0,
+            _mm256_loadu_si256(sub1_ptr.add(offset) as *const __m256i),
+        );
+        r1 = _mm256_sub_epi16(
+            r1,
+            _mm256_loadu_si256(sub1_ptr.add(offset + 16) as *const __m256i),
+        );
+        r2 = _mm256_sub_epi16(
+            r2,
+            _mm256_loadu_si256(sub1_ptr.add(offset + 32) as *const __m256i),
+        );
+        r3 = _mm256_sub_epi16(
+            r3,
+            _mm256_loadu_si256(sub1_ptr.add(offset + 48) as *const __m256i),
+        );
+
+        r0 = _mm256_sub_epi16(
+            r0,
+            _mm256_loadu_si256(sub2_ptr.add(offset) as *const __m256i),
+        );
+        r1 = _mm256_sub_epi16(
+            r1,
+            _mm256_loadu_si256(sub2_ptr.add(offset + 16) as *const __m256i),
+        );
+        r2 = _mm256_sub_epi16(
+            r2,
+            _mm256_loadu_si256(sub2_ptr.add(offset + 32) as *const __m256i),
+        );
+        r3 = _mm256_sub_epi16(
+            r3,
+            _mm256_loadu_si256(sub2_ptr.add(offset + 48) as *const __m256i),
+        );
+
+        _mm256_storeu_si256(dst_ptr.add(offset) as *mut __m256i, r0);
+        _mm256_storeu_si256(dst_ptr.add(offset + 16) as *mut __m256i, r1);
+        _mm256_storeu_si256(dst_ptr.add(offset + 32) as *mut __m256i, r2);
+        _mm256_storeu_si256(dst_ptr.add(offset + 48) as *mut __m256i, r3);
         offset += 64;
     }
 }
@@ -784,25 +897,78 @@ pub unsafe fn update_add2_sub2_avx2_n<const N: usize>(
     let sub2_ptr = w_sub2.as_ptr();
     let mut offset = 0usize;
     while offset < N {
-        for k in (0..64).step_by(16) {
-            let mut r = _mm256_add_epi16(
-                _mm256_loadu_si256(src_ptr.add(offset + k) as *const __m256i),
-                _mm256_loadu_si256(add1_ptr.add(offset + k) as *const __m256i),
-            );
-            r = _mm256_add_epi16(
-                r,
-                _mm256_loadu_si256(add2_ptr.add(offset + k) as *const __m256i),
-            );
-            r = _mm256_sub_epi16(
-                r,
-                _mm256_loadu_si256(sub1_ptr.add(offset + k) as *const __m256i),
-            );
-            r = _mm256_sub_epi16(
-                r,
-                _mm256_loadu_si256(sub2_ptr.add(offset + k) as *const __m256i),
-            );
-            _mm256_storeu_si256(dst_ptr.add(offset + k) as *mut __m256i, r);
-        }
+        let mut r0 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset) as *const __m256i),
+        );
+        let mut r1 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset + 16) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset + 16) as *const __m256i),
+        );
+        let mut r2 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset + 32) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset + 32) as *const __m256i),
+        );
+        let mut r3 = _mm256_add_epi16(
+            _mm256_loadu_si256(src_ptr.add(offset + 48) as *const __m256i),
+            _mm256_loadu_si256(add1_ptr.add(offset + 48) as *const __m256i),
+        );
+
+        r0 = _mm256_add_epi16(
+            r0,
+            _mm256_loadu_si256(add2_ptr.add(offset) as *const __m256i),
+        );
+        r1 = _mm256_add_epi16(
+            r1,
+            _mm256_loadu_si256(add2_ptr.add(offset + 16) as *const __m256i),
+        );
+        r2 = _mm256_add_epi16(
+            r2,
+            _mm256_loadu_si256(add2_ptr.add(offset + 32) as *const __m256i),
+        );
+        r3 = _mm256_add_epi16(
+            r3,
+            _mm256_loadu_si256(add2_ptr.add(offset + 48) as *const __m256i),
+        );
+
+        r0 = _mm256_sub_epi16(
+            r0,
+            _mm256_loadu_si256(sub1_ptr.add(offset) as *const __m256i),
+        );
+        r1 = _mm256_sub_epi16(
+            r1,
+            _mm256_loadu_si256(sub1_ptr.add(offset + 16) as *const __m256i),
+        );
+        r2 = _mm256_sub_epi16(
+            r2,
+            _mm256_loadu_si256(sub1_ptr.add(offset + 32) as *const __m256i),
+        );
+        r3 = _mm256_sub_epi16(
+            r3,
+            _mm256_loadu_si256(sub1_ptr.add(offset + 48) as *const __m256i),
+        );
+
+        r0 = _mm256_sub_epi16(
+            r0,
+            _mm256_loadu_si256(sub2_ptr.add(offset) as *const __m256i),
+        );
+        r1 = _mm256_sub_epi16(
+            r1,
+            _mm256_loadu_si256(sub2_ptr.add(offset + 16) as *const __m256i),
+        );
+        r2 = _mm256_sub_epi16(
+            r2,
+            _mm256_loadu_si256(sub2_ptr.add(offset + 32) as *const __m256i),
+        );
+        r3 = _mm256_sub_epi16(
+            r3,
+            _mm256_loadu_si256(sub2_ptr.add(offset + 48) as *const __m256i),
+        );
+
+        _mm256_storeu_si256(dst_ptr.add(offset) as *mut __m256i, r0);
+        _mm256_storeu_si256(dst_ptr.add(offset + 16) as *mut __m256i, r1);
+        _mm256_storeu_si256(dst_ptr.add(offset + 32) as *mut __m256i, r2);
+        _mm256_storeu_si256(dst_ptr.add(offset + 48) as *mut __m256i, r3);
         offset += 64;
     }
 }
@@ -1710,4 +1876,30 @@ pub fn update_add2_sub2(
     w_sub2: &[i16; HL],
 ) {
     update_add2_sub2_n::<HL>(dst, src, w_add1, w_add2, w_sub1, w_sub2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_all_extreme_parity<const N: usize>() {
+        let acc = [QA; N];
+        for w_val in [127i16, -127i16] {
+            let w = [w_val; N];
+            let got = forward_n::<N>(&acc, &acc, &w, &w, 13);
+            let exp = forward_scalar_n::<N>(&acc, &acc, &w, &w, 13);
+            assert_eq!(
+                got,
+                exp,
+                "SIMD forward mismatch at N={N} w={w_val} (tier={})",
+                detected_simd_tier().as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn forward_n_matches_scalar_on_all_pm127_for_768_and_1024() {
+        assert_all_extreme_parity::<768>();
+        assert_all_extreme_parity::<1024>();
+    }
 }

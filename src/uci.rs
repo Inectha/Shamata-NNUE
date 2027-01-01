@@ -262,7 +262,8 @@ pub fn run_uci_loop() {
             "uci" => {
                 println!(concat!("id name Shamata NNUE ", env!("CARGO_PKG_VERSION")));
                 println!("id author Shamata Project");
-                println!("option name Hash type spin default 64 min 1 max 2048");
+                println!("option name Hash type spin default 64 min 1 max 16384");
+                println!("option name Clear Hash type button");
                 println!("option name Threads type spin default 1 min 1 max 64");
                 println!("option name MultiPV type spin default 1 min 1 max 10");
                 println!("option name Ponder type check default true");
@@ -273,7 +274,7 @@ pub fn run_uci_loop() {
                 println!("option name TelemetryLog type string default <empty>");
                 println!("option name UCI_ShowWDL type check default false");
                 println!("option name UCI_LimitStrength type check default false");
-                println!("option name UCI_Elo type spin default 2000 min 800 max 3000");
+                println!("option name UCI_Elo type spin default 2000 min 800 max 3400");
                 println!("option name HumanMode type check default false");
                 println!("option name BroadcastJson type check default false");
                 println!(
@@ -297,6 +298,24 @@ pub fn run_uci_loop() {
                     println!("option name SpsaLmrBase type spin default 58 min 35 max 80");
                     println!("option name SpsaLmrDiv type spin default 254 min 190 max 310");
                     println!("option name SpsaHistLmrDiv type spin default 839 min 500 max 1200");
+                    println!("option name SpsaNmpEvalDiv type spin default 220 min 140 max 320");
+                    println!("option name SpsaLmpBase type spin default 3 min 2 max 6");
+                    println!(
+                        "option name SpsaHistPruneMult type spin default 5500 min 3000 max 8500"
+                    );
+                    println!("option name SpsaCapSeeMult type spin default 90 min 50 max 140");
+                    println!("option name SpsaSeMarginMult type spin default 200 min 120 max 300");
+                    println!(
+                        "option name SpsaDoubleExtMargin type spin default 180 min 100 max 280"
+                    );
+                    println!("option name SpsaTtPvLmrBonus type spin default 512 min 128 max 896");
+                    println!("option name SpsaAspDelta type spin default 25 min 12 max 45");
+                    println!("option name SpsaHistBonusMult type spin default 16 min 10 max 26");
+                    println!(
+                        "option name SpsaHistBonusMax type spin default 2048 min 1200 max 3000"
+                    );
+                    println!("option name SpsaCorrWeightMax type spin default 64 min 32 max 112");
+                    println!("option name SpsaTmInstabPct type spin default 150 min 125 max 185");
                 }
                 let net = crate::nnue::active_network();
                 println!(
@@ -314,17 +333,29 @@ pub fn run_uci_loop() {
                 stop_and_join(&stop_flag, &abort_silent, &mut search_handle, false);
             }
             "ponderhit" => {
-                // Parse optional clock refresh tokens (`ponderhit wtime ... btime ...`) before releasing ponder.
+                // Parse optional clock refresh tokens (`ponderhit wtime ... btime ... movestogo ...`) before releasing ponder.
                 let mut wt: Option<u64> = None;
                 let mut bt: Option<u64> = None;
                 let mut wi: u64 = 0;
                 let mut bi: u64 = 0;
+                let mut mtg: Option<u64> = None;
                 while let Some(tok) = tokens.next() {
                     match tok {
-                        "wtime" => wt = tokens.next().and_then(|s| s.parse().ok()),
-                        "btime" => bt = tokens.next().and_then(|s| s.parse().ok()),
+                        "wtime" => {
+                            wt = tokens
+                                .next()
+                                .and_then(|s| s.parse::<i64>().ok())
+                                .map(|v| v.max(0) as u64)
+                        }
+                        "btime" => {
+                            bt = tokens
+                                .next()
+                                .and_then(|s| s.parse::<i64>().ok())
+                                .map(|v| v.max(0) as u64)
+                        }
                         "winc" => wi = tokens.next().and_then(|s| s.parse().ok()).unwrap_or(0),
                         "binc" => bi = tokens.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+                        "movestogo" => mtg = tokens.next().and_then(|s| s.parse().ok()),
                         _ => {}
                     }
                 }
@@ -338,7 +369,7 @@ pub fn run_uci_loop() {
                         opp_t,
                         our_i,
                         options.move_overhead_ms,
-                        None,
+                        mtg,
                         board.fullmove,
                     );
                     let raw_lim = SearchLimits {
@@ -375,6 +406,13 @@ pub fn run_uci_loop() {
             }
             "setoption" => {
                 stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
+                if parse_setoption_is_clear_hash(cmd) {
+                    tt.clear();
+                    if let Ok(mut p) = pool.lock() {
+                        p.clear();
+                    }
+                    continue;
+                }
                 let prev_hash = options.hash_mb;
                 let prev_threads = options.threads;
                 let prev_syzygy = options.syzygy_path.clone();
@@ -566,80 +604,96 @@ pub fn run_uci_loop() {
                 let ponder_clone = ponder_flag.clone();
                 let log_path_clone = resolve_telemetry_log_path(&options.telemetry_log);
 
-                search_handle = Some(thread::spawn(move || {
-                    let think_start = Instant::now();
-                    let live_ref = if limits.live_broadcast {
-                        Some(&human_cfg)
-                    } else {
-                        None
-                    };
-                    let result = {
-                        let mut p = pool_clone.lock().unwrap();
-                        p.search(
-                            &search_board,
-                            tt_clone,
-                            threads,
-                            limits,
-                            stop_clone.clone(),
-                            live_ref,
-                            tb_clone,
-                        )
-                    };
+                search_handle = Some(
+                    thread::Builder::new()
+                        .name("shamata-main".into())
+                        .stack_size(8 * 1024 * 1024)
+                        .spawn(move || {
+                            let think_start = Instant::now();
+                            let live_ref = if limits.live_broadcast {
+                                Some(&human_cfg)
+                            } else {
+                                None
+                            };
+                            let result = {
+                                let mut p = pool_clone.lock().unwrap();
+                                p.search(
+                                    &search_board,
+                                    tt_clone,
+                                    threads,
+                                    limits,
+                                    stop_clone.clone(),
+                                    live_ref,
+                                    tb_clone,
+                                )
+                            };
 
-                    // UCI rule: during `go ponder`, never send `bestmove` until `ponderhit` or `stop`!
-                    while is_ponder
-                        && ponder_clone.load(Ordering::Acquire)
-                        && !stop_clone.load(Ordering::Relaxed)
-                    {
-                        thread::sleep(std::time::Duration::from_millis(5));
-                    }
-
-                    let (final_move, decision_opt) = if abort_silent_clone.load(Ordering::Relaxed) {
-                        (result.best_move, None)
-                    } else if stop_clone.load(Ordering::Relaxed) {
-                        resolve_post_search_move_fast(
-                            &search_board,
-                            &result,
-                            &tt_for_human,
-                            &human_cfg,
-                        )
-                    } else {
-                        resolve_post_search_move(&search_board, &result, &tt_for_human, &human_cfg)
-                    };
-
-                    if !is_infinite && human_cfg.human_pacing && !stop_clone.load(Ordering::Relaxed)
-                    {
-                        if let Some(ref dec) = decision_opt {
-                            let legal_cnt =
-                                crate::movegen::generate_legal_moves(&mut search_board.clone())
-                                    .len();
-                            let elapsed_ms = think_start.elapsed().as_millis() as u64;
-                            let delay_ms = crate::human::compute_human_pacing_delay_ms(
-                                &human_cfg,
-                                &result,
-                                dec,
-                                our_time_ms,
-                                legal_cnt,
-                                elapsed_ms,
-                            );
-                            if delay_ms > 0 {
-                                let _ = crate::human::sleep_human_pacing(delay_ms, &stop_clone);
+                            // UCI rule: during `go ponder`, never send `bestmove` until `ponderhit` or `stop`!
+                            while is_ponder
+                                && ponder_clone.load(Ordering::Acquire)
+                                && !stop_clone.load(Ordering::Relaxed)
+                            {
+                                thread::sleep(std::time::Duration::from_millis(5));
                             }
-                        }
-                    }
 
-                    let think_ms = think_start.elapsed().as_millis() as u64;
-                    println!("bestmove {}", search_board.move_to_uci(final_move));
-                    let _ = io::stdout().flush();
-                    append_uci_telemetry(
-                        log_path_clone.as_ref(),
-                        &search_board,
-                        &result,
-                        final_move,
-                        &human_cfg,
-                        think_ms,
-                    );
-                }));
+                            let (final_move, decision_opt) =
+                                if abort_silent_clone.load(Ordering::Relaxed) {
+                                    (result.best_move, None)
+                                } else if stop_clone.load(Ordering::Relaxed) {
+                                    resolve_post_search_move_fast(
+                                        &search_board,
+                                        &result,
+                                        &tt_for_human,
+                                        &human_cfg,
+                                    )
+                                } else {
+                                    resolve_post_search_move(
+                                        &search_board,
+                                        &result,
+                                        &tt_for_human,
+                                        &human_cfg,
+                                    )
+                                };
+
+                            if !is_infinite
+                                && human_cfg.human_pacing
+                                && !stop_clone.load(Ordering::Relaxed)
+                            {
+                                if let Some(ref dec) = decision_opt {
+                                    let legal_cnt = crate::movegen::generate_legal_moves(
+                                        &mut search_board.clone(),
+                                    )
+                                    .len();
+                                    let elapsed_ms = think_start.elapsed().as_millis() as u64;
+                                    let delay_ms = crate::human::compute_human_pacing_delay_ms(
+                                        &human_cfg,
+                                        &result,
+                                        dec,
+                                        our_time_ms,
+                                        legal_cnt,
+                                        elapsed_ms,
+                                    );
+                                    if delay_ms > 0 {
+                                        let _ =
+                                            crate::human::sleep_human_pacing(delay_ms, &stop_clone);
+                                    }
+                                }
+                            }
+
+                            let think_ms = think_start.elapsed().as_millis() as u64;
+                            println!("bestmove {}", search_board.move_to_uci(final_move));
+                            let _ = io::stdout().flush();
+                            append_uci_telemetry(
+                                log_path_clone.as_ref(),
+                                &search_board,
+                                &result,
+                                final_move,
+                                &human_cfg,
+                                think_ms,
+                            );
+                        })
+                        .expect("spawn shamata main search thread"),
+                );
             }
             "bench" => {
                 stop_and_join(&stop_flag, &abort_silent, &mut search_handle, true);
@@ -702,10 +756,20 @@ pub fn compute_move_budget(
 
     let usable = our_time_ms.saturating_sub(move_overhead_ms);
     let raw_inc = (our_inc_ms * 3) / 4;
-    let inc_contrib = if usable < 5_000 {
-        raw_inc.min(usable / 4)
-    } else if usable < 15_000 {
-        raw_inc.min(usable / 2)
+    let (inc_cap_pct, soft_cap_pct, hard_cap_pct): (u64, u64, u64) = if our_time_ms <= 2_500 {
+        (25, 25, 50)
+    } else if our_time_ms < 15_000 {
+        let span = our_time_ms - 2_500;
+        (
+            25 + (span * 50) / 12_500,
+            25 + (span * 25) / 12_500,
+            50 + (span * 30) / 12_500,
+        )
+    } else {
+        (100, 50, 80)
+    };
+    let inc_contrib = if our_time_ms < 15_000 {
+        raw_inc.min((usable * inc_cap_pct) / 100)
     } else {
         raw_inc
     };
@@ -739,19 +803,9 @@ pub fn compute_move_budget(
 
     let scaled_base = (base.saturating_mul(phase_pct) / 100).saturating_mul(clock_pct) / 100;
     let min_floor = usable.clamp(2, 15);
-    let soft_cap = if our_time_ms < 5_000 {
-        (usable / 4).max(min_floor)
-    } else {
-        (usable / 2).max(min_floor)
-    };
+    let soft_cap = ((usable * soft_cap_pct) / 100).max(min_floor);
     let soft_ms = scaled_base.clamp(min_floor, soft_cap);
-    let hard_cap = if our_time_ms < 5_000 {
-        (usable / 2).max(soft_ms)
-    } else if our_time_ms < 15_000 {
-        (usable * 3 / 5).max(soft_ms)
-    } else {
-        (usable * 4 / 5).max(soft_ms)
-    };
+    let hard_cap = ((usable * hard_cap_pct) / 100).max(soft_ms);
     let hard_ms = (scaled_base * 2).clamp(soft_ms, hard_cap);
 
     let base_tp: u8 = if our_time_ms < 10_000 {
@@ -798,8 +852,18 @@ fn parse_go<'a>(
         match tok {
             "depth" => depth = tokens.next().and_then(|s| s.parse().ok()),
             "movetime" => movetime = tokens.next().and_then(|s| s.parse().ok()),
-            "wtime" => wtime = tokens.next().and_then(|s| s.parse().ok()),
-            "btime" => btime = tokens.next().and_then(|s| s.parse().ok()),
+            "wtime" => {
+                wtime = tokens
+                    .next()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .map(|v| v.max(0) as u64)
+            }
+            "btime" => {
+                btime = tokens
+                    .next()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .map(|v| v.max(0) as u64)
+            }
             "winc" => winc = tokens.next().and_then(|s| s.parse().ok()).unwrap_or(0),
             "binc" => binc = tokens.next().and_then(|s| s.parse().ok()).unwrap_or(0),
             "movestogo" => movestogo = tokens.next().and_then(|s| s.parse().ok()),
@@ -816,7 +880,7 @@ fn parse_go<'a>(
     };
 
     let (soft_time_ms, hard_time_ms, auto_tp) = if let Some(mt) = movetime {
-        let safe = mt.saturating_sub(15).max(10);
+        let safe = mt.saturating_sub(options.move_overhead_ms).max(1);
         (None, Some(safe), 0)
     } else if infinite || depth.is_some() || max_nodes.is_some() {
         (None, None, 0)
@@ -861,6 +925,18 @@ fn parse_go<'a>(
     )
 }
 
+fn parse_setoption_is_clear_hash(cmd: &str) -> bool {
+    let Some(name_pos) = cmd.find("name ") else {
+        return false;
+    };
+    let rest = &cmd[name_pos + 5..];
+    let name = match rest.find(" value ") {
+        Some(val_pos) => rest[..val_pos].trim(),
+        None => rest.trim(),
+    };
+    name.eq_ignore_ascii_case("Clear Hash")
+}
+
 fn parse_setoption(cmd: &str, options: &mut EngineOptions) {
     let Some(name_pos) = cmd.find("name ") else {
         return;
@@ -875,7 +951,7 @@ fn parse_setoption(cmd: &str, options: &mut EngineOptions) {
     match name {
         "Hash" => {
             if let Ok(mb) = value.parse::<usize>() {
-                options.hash_mb = mb.clamp(1, 2048);
+                options.hash_mb = mb.clamp(1, 16384);
             }
         }
         "Threads" => {
@@ -919,7 +995,7 @@ fn parse_setoption(cmd: &str, options: &mut EngineOptions) {
         "UCI_LimitStrength" => options.human.limit_strength = value == "true",
         "UCI_Elo" => {
             if let Ok(elo) = value.parse::<u16>() {
-                options.human.elo = elo.clamp(800, 3000);
+                options.human.elo = elo.clamp(800, 3400);
             }
         }
         "HumanMode" => options.human.human_mode = value == "true",
@@ -1359,5 +1435,118 @@ mod tests {
         assert!(
             raw.soft_time_ms.unwrap() > 0 && raw.hard_time_ms.unwrap() >= raw.soft_time_ms.unwrap()
         );
+    }
+
+    #[test]
+    fn cedr_40_15_movestogo_and_uci_hardening_stress() {
+        crate::attacks::init_attacks();
+        let mut opts = EngineOptions::default();
+
+        // Hash max 16384, Clear Hash button parser, UCI_Elo max 3400
+        assert!(parse_setoption_is_clear_hash("setoption name Clear Hash"));
+        assert!(parse_setoption_is_clear_hash("setoption name clear hash"));
+        assert!(!parse_setoption_is_clear_hash(
+            "setoption name Hash value 64"
+        ));
+        parse_setoption("setoption name Hash value 32768", &mut opts);
+        assert_eq!(opts.hash_mb, 16384);
+        parse_setoption("setoption name UCI_Elo value 3800", &mut opts);
+        assert_eq!(opts.human.elo, 3400);
+
+        // Adversarial 40/15 movestogo=1..=40 budget invariant across 15m -> 1s clocks
+        let overhead = 30u64;
+        for clock_ms in [900_000u64, 300_000, 60_000, 15_000, 5_000, 1_000] {
+            for mtg in 1u64..=40 {
+                let b = compute_move_budget(
+                    clock_ms,
+                    Some(clock_ms),
+                    0,
+                    overhead,
+                    Some(mtg),
+                    (41 - mtg) as u16,
+                );
+                assert!(
+                    b.soft_ms >= 2 && b.soft_ms <= b.hard_ms && b.hard_ms < clock_ms,
+                    "40/15 budget violation at clock={clock_ms} mtg={mtg}: {b:?}"
+                );
+            }
+        }
+
+        // Negative wtime clamps to Some(0), never falls back to 1000/2000ms
+        let board = Board::startpos();
+        let (neg_lim, _, _, _, neg_clock, _) = parse_go(
+            &board,
+            &opts,
+            "wtime -50 btime 60000 winc 0 binc 0".split_whitespace(),
+        );
+        assert_eq!(neg_clock, Some(0));
+        assert!(neg_lim.soft_time_ms.unwrap() <= 15);
+        assert!(neg_lim.hard_time_ms.unwrap() <= 15);
+
+        // movetime < 10ms respects MoveOverhead and does not overshoot with a 10ms floor
+        let (mt_lim, _, _, _, _, _) = parse_go(&board, &opts, "movetime 5".split_whitespace());
+        assert_eq!(mt_lim.soft_time_ms, None);
+        assert_eq!(mt_lim.hard_time_ms, Some(1));
+
+        // Rapid stop + MultiPV=3 on tactical & endgame FENs must always yield legal moves
+        let fens = [
+            Board::START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        ];
+        let tt = Arc::new(TranspositionTable::new(4));
+        for fen in fens {
+            let mut b = Board::from_fen(fen).unwrap();
+            let legal = crate::movegen::generate_legal_moves(&mut b);
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = stop.clone();
+            let t = thread::spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(2));
+                s2.store(true, Ordering::Relaxed);
+            });
+            let res = run_parallel_search(
+                &b,
+                tt.clone(),
+                1,
+                SearchLimits {
+                    max_depth: 16,
+                    multi_pv: 3,
+                    emit_info: false,
+                    ..Default::default()
+                },
+                stop,
+                None,
+            );
+            let _ = t.join();
+            assert!(
+                legal.contains(&res.best_move),
+                "illegal move {} on {fen}",
+                res.best_move.to_uci()
+            );
+        }
+    }
+
+    #[test]
+    fn compute_move_budget_smooth_across_5s_boundary() {
+        let mut prev_soft = 0u64;
+        let mut prev_hard = 0u64;
+        for t in (4_500u64..=5_500).step_by(100) {
+            let b = compute_move_budget(t, Some(t), 3_000, 30, None, 50);
+            assert!(
+                b.soft_ms >= prev_soft && b.hard_ms >= prev_hard,
+                "budget dropped at t={t}: prev=({prev_soft},{prev_hard}) cur=({},{})",
+                b.soft_ms,
+                b.hard_ms
+            );
+            if prev_hard > 0 {
+                assert!(
+                    b.hard_ms - prev_hard < 200,
+                    "sharp cliff detected at t={t}: {prev_hard} -> {}",
+                    b.hard_ms
+                );
+            }
+            prev_soft = b.soft_ms;
+            prev_hard = b.hard_ms;
+        }
     }
 }

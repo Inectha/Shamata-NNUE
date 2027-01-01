@@ -686,11 +686,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--grad-accum", type=int, default=1)
     p.add_argument("--lr", type=float, default=0.001)
     p.add_argument("--wdl-lambda", type=float, default=0.0)
+    p.add_argument("--wdl-lambda-end", type=float, default=None,
+                   help="Optional linear step-level annealing target for wdl-lambda during training")
+    p.add_argument("--val-wdl-lambda", type=float, default=0.0,
+                   help="Fixed wdl-lambda used for validation loss (keeps val_loss apples-to-apples)")
     p.add_argument("--weight-decay", type=float, default=1e-3)
     p.add_argument("--val-frac", type=float, default=0.05)
     p.add_argument("--init", type=Path, default=None)
     p.add_argument("--loss", choices=["mse", "power26", "bce"], default="power26")
-    p.add_argument("--lr-schedule", choices=["cosine", "linear"], default="cosine")
+    p.add_argument("--lr-schedule", choices=["cosine", "linear", "wsd"], default="cosine")
+    p.add_argument("--swa-epochs", type=int, default=0,
+                   help="Average model weights across the final N epochs (Stochastic Weight Averaging)")
     p.add_argument("--no-factorizer", action="store_true", default=False)
     p.add_argument("--freeze-base", action="store_true", default=False,
                    help="Freeze SHNN v2 base (L1 + linear skip) and train only v3 L2 + auxiliary heads")
@@ -795,6 +801,16 @@ def eval_hard_lichess_probe(out_path: Path) -> dict[str, int]:
     except Exception:
         return {}
     return sample
+
+
+def compute_wsd_lr(base_lr: float, progress: float) -> float:
+    """Warmup-Stable-Decay schedule: 5% warmup, 70% plateau, 25% cosine decay."""
+    if progress < 0.05:
+        return base_lr * (0.1 + 0.9 * (progress / 0.05))
+    if progress < 0.75:
+        return base_lr
+    d = (progress - 0.75) / 0.25
+    return base_lr * (0.01 + 0.99 * 0.5 * (1.0 + math.cos(math.pi * d)))
 
 
 def main() -> int:
@@ -971,7 +987,7 @@ def main() -> int:
 
     if val_data is not None and (args.init is not None or args.eval_only):
         init_val, init_brier = evaluate_val(
-            model, val_data, byte_to_bits, kb_lut, arch, args.wdl_lambda, args.loss,
+            model, val_data, byte_to_bits, kb_lut, arch, args.val_wdl_lambda, args.loss,
             args.batch_size, preload_gpu, pinned_buf, device, skip_ft_delta=skip_ft_delta,
         )
         print(f"Init val_loss={init_val:.6f} | wdl_brier={init_brier:.6f}")
@@ -983,17 +999,32 @@ def main() -> int:
 
     train_start = time.perf_counter()
     blocks_per_sb = max(1, args.superbatch_size // BLOCK_SIZE)
+    est_steps_per_epoch = max(1, math.ceil(train_n / args.batch_size))
+    if args.max_steps > 0:
+        est_steps_per_epoch = min(est_steps_per_epoch, args.max_steps)
+    total_planned_steps = max(1, args.epochs * est_steps_per_epoch)
+    global_step = start_epoch * est_steps_per_epoch
+    use_step_schedule = (args.lr_schedule == "wsd") or (args.wdl_lambda_end is not None)
+    wdl_end = args.wdl_lambda if args.wdl_lambda_end is None else args.wdl_lambda_end
+    swa_sum: dict[str, torch.Tensor] | None = None
+    swa_n = 0
 
     for epoch in range(start_epoch, args.epochs):
         ep_start = time.perf_counter()
         if args.lr_schedule == "cosine":
             progress = epoch / max(args.epochs - 1, 1)
             lr = args.lr * (0.01 + 0.99 * 0.5 * (1.0 + math.cos(math.pi * progress)))
+        elif args.lr_schedule == "wsd":
+            progress = global_step / max(total_planned_steps - 1, 1)
+            lr = compute_wsd_lr(args.lr, progress)
         else:
             progress = epoch / max(args.epochs, 1)
             lr = args.lr * (1.0 - 0.9 * progress)
         for pg in optimizer.param_groups:
             pg["lr"] = lr * pg.get("lr_scale", 1.0)
+        cur_wdl = args.wdl_lambda + (wdl_end - args.wdl_lambda) * (
+            global_step / max(total_planned_steps - 1, 1)
+        )
 
         model.train()
         train_loss_sum = 0.0
@@ -1022,11 +1053,18 @@ def main() -> int:
                     for start in range(0, len(sb_np), args.batch_size):
                         end = min(start + args.batch_size, len(sb_np))
                         n_b = end - start
+                        if use_step_schedule:
+                            step_p = min(1.0, global_step / max(total_planned_steps - 1, 1))
+                            if args.lr_schedule == "wsd":
+                                lr = compute_wsd_lr(args.lr, step_p)
+                                for pg in optimizer.param_groups:
+                                    pg["lr"] = lr * pg.get("lr_scale", 1.0)
+                            cur_wdl = args.wdl_lambda + (wdl_end - args.wdl_lambda) * step_p
                         assert pinned_buf is not None
                         pinned_buf[:n_b].copy_(torch.from_numpy(sb_np[start:end]))
                         batch = pinned_buf[:n_b].to(device, non_blocking=True)
                         stm_f, ntm_f, offsets, out_b, target, res_u8, sharp_t = decode_batch(
-                            batch, byte_to_bits, kb_lut, arch, args.wdl_lambda
+                            batch, byte_to_bits, kb_lut, arch, cur_wdl
                         )
                         if arch.has_l2:
                             logits, wdl_logits, sharp_logit = model(stm_f, ntm_f, offsets, out_b, skip_ft_delta=skip_ft_delta, return_heads=True)
@@ -1047,6 +1085,7 @@ def main() -> int:
                             train_loss_sum += loss.item() * n_b
                         (loss / args.grad_accum).backward()
                         steps += 1
+                        global_step += 1
                         seen += n_b
                         if steps % args.grad_accum == 0:
                             optimizer.step()
@@ -1067,6 +1106,13 @@ def main() -> int:
             for start in range(0, train_n, args.batch_size):
                 end = min(start + args.batch_size, train_n)
                 n_b = end - start
+                if use_step_schedule:
+                    step_p = min(1.0, global_step / max(total_planned_steps - 1, 1))
+                    if args.lr_schedule == "wsd":
+                        lr = compute_wsd_lr(args.lr, step_p)
+                        for pg in optimizer.param_groups:
+                            pg["lr"] = lr * pg.get("lr_scale", 1.0)
+                    cur_wdl = args.wdl_lambda + (wdl_end - args.wdl_lambda) * step_p
                 if preload_gpu:
                     batch = train_data[ep_perm[start:end].long()]
                 else:
@@ -1075,7 +1121,7 @@ def main() -> int:
                     pinned_buf[:n_b].copy_(torch.from_numpy(np_b))
                     batch = pinned_buf[:n_b].to(device, non_blocking=True)
                 stm_f, ntm_f, offsets, out_b, target, res_u8, sharp_t = decode_batch(
-                    batch, byte_to_bits, kb_lut, arch, args.wdl_lambda
+                    batch, byte_to_bits, kb_lut, arch, cur_wdl
                 )
                 if arch.has_l2:
                     logits, wdl_logits, sharp_logit = model(stm_f, ntm_f, offsets, out_b, skip_ft_delta=skip_ft_delta, return_heads=True)
@@ -1096,6 +1142,7 @@ def main() -> int:
                     train_loss_sum += loss.item() * n_b
                 (loss / args.grad_accum).backward()
                 steps += 1
+                global_step += 1
                 seen += n_b
                 if steps % args.grad_accum == 0:
                     optimizer.step()
@@ -1109,10 +1156,19 @@ def main() -> int:
             model.clamp_output_weights()
             optimizer.zero_grad(set_to_none=True)
 
+        if args.swa_epochs > 0 and epoch >= args.epochs - args.swa_epochs:
+            cur_sd = model.state_dict()
+            if swa_sum is None:
+                swa_sum = {k: v.detach().cpu().float() for k, v in cur_sd.items()}
+            else:
+                for k, v in cur_sd.items():
+                    swa_sum[k].add_(v.detach().cpu().float())
+            swa_n += 1
+
         train_loss = train_loss_sum / max(seen, 1)
         val_loss, val_brier = (
             evaluate_val(
-                model, val_data, byte_to_bits, kb_lut, arch, args.wdl_lambda, args.loss,
+                model, val_data, byte_to_bits, kb_lut, arch, args.val_wdl_lambda, args.loss,
                 args.batch_size, preload_gpu, pinned_buf, device, skip_ft_delta=skip_ft_delta,
             )
             if val_data is not None
@@ -1142,12 +1198,53 @@ def main() -> int:
         torch.cuda.synchronize()
         ep_dt = time.perf_counter() - ep_start
         print(
-            f"Epoch {epoch + 1:2d}/{args.epochs} | lr={lr:.5f} | train_loss={train_loss:.6f} | "
+            f"Epoch {epoch + 1:2d}/{args.epochs} | lr={lr:.5f} | wdl={cur_wdl:.3f} | train_loss={train_loss:.6f} | "
             f"val_loss={val_loss:.6f} | brier={val_brier:.5f} | {ep_dt:.2f}s "
             f"({seen / max(ep_dt, 1e-6) / 1e6:.2f}M pos/s){marker}"
         )
 
-    export_shnn(best_state, arch, args.out, args.name)
+    export_state = best_state
+    export_val = best_val_loss
+    export_brier = best_val_brier
+    export_kind = "best_single"
+    alt_state: dict[str, torch.Tensor] | None = None
+    alt_kind = ""
+    swa_val = None
+    if swa_n > 0 and swa_sum is not None:
+        swa_state = {
+            k: (v / float(swa_n)).to(dtype=best_state[k].dtype, device=best_state[k].device)
+            for k, v in swa_sum.items()
+        }
+        model.load_state_dict(swa_state)
+        model.clamp_output_weights()
+        swa_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        if val_data is not None:
+            swa_val, swa_brier = evaluate_val(
+                model, val_data, byte_to_bits, kb_lut, arch, args.val_wdl_lambda, args.loss,
+                args.batch_size, preload_gpu, pinned_buf, device, skip_ft_delta=skip_ft_delta,
+            )
+            print(f"SWA ({swa_n} ep) val_loss={swa_val:.6f} vs best_single val_loss={best_val_loss:.6f}")
+            if swa_val < best_val_loss:
+                export_state = swa_state
+                export_val = swa_val
+                export_brier = swa_brier
+                export_kind = f"swa_{swa_n}ep"
+                alt_state = best_state
+                alt_kind = "best_single"
+            else:
+                alt_state = swa_state
+                alt_kind = f"swa_{swa_n}ep"
+        else:
+            export_state = swa_state
+            export_kind = f"swa_{swa_n}ep"
+            alt_state = best_state
+            alt_kind = "best_single"
+
+    export_shnn(export_state, arch, args.out, args.name)
+    if alt_state is not None:
+        alt_path = args.out.with_name(f"{args.out.stem}_alt{args.out.suffix}")
+        export_shnn(alt_state, arch, alt_path, args.name)
+        print(f"Saved runner-up ({alt_kind}) -> {alt_path}")
     out_sha = sha256_file(args.out)
     manifest = {
         "net_name": args.name,
@@ -1159,10 +1256,18 @@ def main() -> int:
         "git_commit": git_commit_short(),
         "seed": args.seed,
         "streaming": use_streaming,
+        "lr_schedule": args.lr_schedule,
+        "swa_epochs": args.swa_epochs,
+        "wdl_lambda_start": args.wdl_lambda,
+        "wdl_lambda_end": wdl_end,
+        "val_wdl_lambda": args.val_wdl_lambda,
+        "selected_checkpoint": export_kind,
+        "swa_val_loss": None if swa_val is None else float(swa_val),
+        "best_single_val_loss": float(best_val_loss),
         "shards": shard_meta,
         "total_positions": int(total_n),
-        "best_val_loss": float(best_val_loss),
-        "wdl_val_brier": float(best_val_brier),
+        "best_val_loss": float(export_val),
+        "wdl_val_brier": float(export_brier),
         "bucket_counts": bucket_stats,
         "hard_lichess_sample_cp": eval_hard_lichess_probe(args.out),
     }
@@ -1170,7 +1275,7 @@ def main() -> int:
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     total_dt = time.perf_counter() - train_start
     print(
-        f"Done in {total_dt:.2f}s! best_val={best_val_loss:.6f} -> {args.out} "
+        f"Done in {total_dt:.2f}s! selected={export_kind} val={export_val:.6f} -> {args.out} "
         f"(sha256={out_sha[:12]}..., manifest={manifest_path})"
     )
     return 0

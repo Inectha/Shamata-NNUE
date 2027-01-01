@@ -790,11 +790,14 @@ pub fn evaluate_stack_v3(
     board: &Board,
     weights: &NnueWeightsV3,
 ) -> i32 {
-    let stm_idx = board.side.index();
-    let ntm_idx = stm_idx ^ 1;
     let out_b = output_bucket(board.all_occupied.count_ones());
-    let vals = stack.materialize_both(ply, board, &weights.base);
-    forward_v3(&vals[stm_idx], &vals[ntm_idx], weights, out_b)
+    let (w_acc, b_acc) = stack.materialize_both(ply, board, &weights.base);
+    let (stm_acc, ntm_acc) = if board.side == Color::White {
+        (w_acc, b_acc)
+    } else {
+        (b_acc, w_acc)
+    };
+    forward_v3(stm_acc, ntm_acc, weights, out_b)
 }
 
 /// Full from-scratch `SHNN` v3 evaluation (reference / CLI / parity testing).

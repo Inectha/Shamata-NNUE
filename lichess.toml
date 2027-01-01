@@ -66,7 +66,7 @@ accept_humans = true
 accept_bots = true           # Accept rated BOT challenges for active Elo climbing
 max_concurrent_casual_games = 2 # Parallel casual sparring slots (1..=4); Rated stays strictly 1 exclusive game
 max_challenger_rating = 0    # Optional static Elo cap (0 = disabled)
-max_rating_diff = 200        # Dynamic cap: decline BOTs outside +/-200 Elo and humans >+200 above ShamataBot (0 = off)
+max_rating_diff = 300        # Dynamic cap: decline BOTs outside +/-300 Elo and humans >+300 above ShamataBot (0 = off)
 
 # Proactive Auto-Matchmaker: tuned for Blitz Elo climbing (increment TCs, fast turnaround, safe rating band)
 auto_challenge_bots = true
@@ -86,7 +86,8 @@ abort_unstarted_sec = 45     # Auto-abort if opponent hasn't made their first mo
 draw_accept_min_move = 20    # Consider draw offers starting from move 20
 draw_accept_max_cp = 0       # Only accept draw offers when Shamata's evaluation is <= 0 cp
 
-allow_resign = false         # Never resign by default
+allow_resign = false         # Never resign vs humans by default
+allow_resign_vs_bots = true  # Cleanly resign hopeless positions vs BOTs (TB-safe: >7 pieces or proven mate)
 resign_min_move = 25
 resign_threshold_cp = 900    # Only used if allow_resign = true (eval <= -900 cp)
 resign_consecutive_moves = 3

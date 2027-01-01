@@ -53,6 +53,7 @@ struct DatagenConfig {
     stride: usize,
     seed: u64,
     frc_ratio: f64,
+    max_score: i32,
 }
 
 impl Default for DatagenConfig {
@@ -77,6 +78,7 @@ impl Default for DatagenConfig {
             stride: 2,
             seed: 0x54A7_A7A0_2026_0001,
             frc_ratio: 0.0,
+            max_score: MATE_THRESHOLD - 100,
         }
     }
 }
@@ -526,6 +528,7 @@ fn play_single_game(
     backend: &mut EngineBackend<'_, '_>,
     random_plies: usize,
     frc_ratio: f64,
+    max_score: i32,
 ) -> (Vec<RecordedPos>, u8) {
     let use_frc = frc_ratio > 0.0 && ((rng.next() as f64) / (u64::MAX as f64)) < frc_ratio;
     let mut board = if use_frc {
@@ -586,7 +589,7 @@ fn play_single_game(
         let is_quiet_best = !mv.is_capture() && !mv.is_promotion();
         if !board.in_check(board.side)
             && is_quiet_best
-            && score_stm.abs() < MATE_THRESHOLD - 100
+            && score_stm.abs() < max_score
             && piece_count > 3
         {
             samples.push(RecordedPos {
@@ -609,7 +612,7 @@ fn play_single_game(
             } else {
                 draw_streak = 0;
             }
-        } else if score_white >= 2000 {
+        } else if piece_count > 5 && score_white >= 2000 {
             win_streak_white += 1;
             win_streak_black = 0;
             draw_streak = 0;
@@ -617,7 +620,7 @@ fn play_single_game(
                 white_wdl = 2;
                 break;
             }
-        } else if score_white <= -2000 {
+        } else if piece_count > 5 && score_white <= -2000 {
             win_streak_black += 1;
             win_streak_white = 0;
             draw_streak = 0;
@@ -765,6 +768,7 @@ fn rescore_pgn_game(
     game: &PgnGame,
     backend: &mut EngineBackend<'_, '_>,
     stride: usize,
+    max_score: i32,
 ) -> (Vec<RecordedPos>, u8) {
     let mut pos = if let Some(ref fen_str) = game.fen {
         let Ok(fen) = fen_str.parse::<Fen>() else {
@@ -868,7 +872,7 @@ fn rescore_pgn_game(
             continue;
         }
         let is_quiet_best = !best_mv.is_capture() && !best_mv.is_promotion();
-        if is_quiet_best && score_stm.abs() < MATE_THRESHOLD - 100 {
+        if is_quiet_best && score_stm.abs() < max_score {
             samples.push(RecordedPos { board, score_stm });
         }
     }
@@ -1010,6 +1014,15 @@ fn parse_args() -> Result<DatagenConfig, String> {
                 }
                 cfg.frc_ratio = v.clamp(0.0, 1.0);
             }
+            "--max-score" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--max-score requires a centipawn value")?
+                    .parse::<i32>()
+                    .map_err(|_| "invalid --max-score value")?;
+                cfg.max_score = v.clamp(100, MATE_THRESHOLD - 100);
+            }
             "--help" | "-h" => {
                 println!(
                     "Shamata NNUE Datagen\n\
@@ -1028,6 +1041,7 @@ fn parse_args() -> Result<DatagenConfig, String> {
                        --format <fmt>      bullet (32B binary) | text (default: bullet)\n\
                        --random-plies <P>  Random opening plies (default: 2)\n\
                        --frc-ratio <0..1>  Fraction of Chess960 games (default: 0.0)\n\
+                       --max-score <cp>    Skip recording positions with |score| >= cp (default: MATE_THRESHOLD-100)\n\
                        --seed <U64>        PRNG seed"
                 );
                 std::process::exit(0);
@@ -1115,7 +1129,7 @@ fn main() {
     let b_wins = Arc::new(AtomicU64::new(0));
 
     println!(
-        "Shamata NNUE {}: {} games | {} threads | {:?} | out={}",
+        "Shamata NNUE {}: {} games | {} threads | {:?} | max_score={} | out={}",
         if pgn_queue.is_some() {
             "PGN Rescore"
         } else {
@@ -1124,6 +1138,7 @@ fn main() {
         total_games,
         cfg.threads,
         cfg.format,
+        cfg.max_score,
         cfg.out_path.display()
     );
 
@@ -1189,7 +1204,7 @@ fn main() {
                     let Some(game) = game_opt else {
                         break;
                     };
-                    rescore_pgn_game(&game, &mut backend, cfg_c.stride)
+                    rescore_pgn_game(&game, &mut backend, cfg_c.stride, cfg_c.max_score)
                 } else {
                     let g_idx = next_c.fetch_add(1, Ordering::Relaxed);
                     if g_idx >= total_games {
@@ -1202,6 +1217,7 @@ fn main() {
                         &mut backend,
                         cfg_c.random_plies,
                         cfg_c.frc_ratio,
+                        cfg_c.max_score,
                     )
                 };
 

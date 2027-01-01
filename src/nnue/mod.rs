@@ -513,7 +513,7 @@ mod tests {
             for ply in 0..60usize {
                 // Test null-move parity whenever side to move is not in check
                 if !board.in_check(board.side) && rng.next().is_multiple_of(4) {
-                    let (prev_ep, prev_hash) = board.make_null_move();
+                    let (prev_ep, prev_hash, prev_plies) = board.make_null_move();
                     stack.record_null_move(ply + 1);
                     let inc_null = stack.evaluate(ply + 1, board.side, &net);
                     let full_null = evaluate_board_full(&board, &net);
@@ -521,7 +521,7 @@ mod tests {
                         inc_null, full_null,
                         "Null-move mismatch at game {game_idx} ply {ply}"
                     );
-                    board.unmake_null_move(prev_ep, prev_hash);
+                    board.unmake_null_move(prev_ep, prev_hash, prev_plies);
                 }
 
                 let moves = generate_legal_moves(&mut board);
@@ -730,7 +730,7 @@ mod tests {
 
             for ply in 0..60usize {
                 if !board.in_check(board.side) && rng.next().is_multiple_of(4) {
-                    let (prev_ep, prev_hash) = board.make_null_move();
+                    let (prev_ep, prev_hash, prev_plies) = board.make_null_move();
                     stack.record_null_move(ply + 1);
                     let inc_null = stack.evaluate(ply + 1, &board, w2);
                     let full_null = evaluate_board_full_v2(&board, w2);
@@ -738,7 +738,7 @@ mod tests {
                         inc_null, full_null,
                         "V2 null-move mismatch at game {game_idx} ply {ply}"
                     );
-                    board.unmake_null_move(prev_ep, prev_hash);
+                    board.unmake_null_move(prev_ep, prev_hash, prev_plies);
                 }
 
                 let moves = generate_legal_moves(&mut board);

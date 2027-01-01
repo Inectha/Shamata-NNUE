@@ -6,6 +6,7 @@ Dit project ontwikkelt **Shamata NNUE** (vanaf `0.1.0`), een UCI-schaakengine in
 - **Eén wijziging tegelijk (Atomische Patches):** Combineer nooit een pure refactor/SIMD-versnelling met een gedragsveranderende search- of eval-tweak in dezelfde stap.
   - *Non-functional refactor / SIMD:* De canonieke 32-FEN `bench 9 1` node-signature **moet exact gelijk blijven**; alleen NPS mag stijgen.
   - *Functionele search/eval patch:* Moet meetbaar gevalideerd worden (unit tests + `bench` + `fastchess` SPRT zodra NNUE staat).
+  - *Geen stille afval bij reverts:* Als een wijziging of bundel toch wordt teruggedraaid op basis van een verliezende test, mogen serieuze individuele bugfixes daaruit **nooit** stilzwijgend verdwijnen. Log direct welke losse bugfixes open blijven staan en plan voor elke serieuze fix een eigen, geïsoleerde test.
 - **Hete Paden (Zero Bloat in Search & Eval):**
   - Geen heap-allocaties, geen disk-I/O en geen locks per node in `search.rs`, `movegen.rs`, `board.rs` of `eval.rs` / `nnue`.
   - NNUE-accumulatoren horen op een **ply-geïndexeerde stack in `Searcher`** met lazy `DirtyPiece`-updates — nooit eager in `Board`.
@@ -52,3 +53,10 @@ Houd bij elke afgeronde stap of mijlpaal de relevante logboeken actueel:
 ## 7. Shamata Unified Team (Alle 26 Specialisten: 15 GUI + 11 NNUE)
 - **Één Overkoepelend Team:** Alle 15 specialisten uit `..\Shamata` en alle 11 specialisten uit `Shamata-NNUE` vormen samen het **26-koppige Shamata Unified Team**, met `shamata-app-pm` (GUI) en `shamata-pm` (NNUE) als co-leiders en `shamata-uci-gui-bridge` als vaste schakel.
 - **Vaste Cross-Repo Koppelingen:** `shamata-bug-hunter` (GUI) ↔ `shamata-bug-hunter` (NNUE) voor contract-QA; `shamata-github-lead` ↔ `shamata-github-release` voor CI/release-gates; `shamata-community-comms` ↔ `shamata-community-manager` voor één gezamenlijke comms-kalender en begrippenlijst; `LichessBotPanel` (desktop) ↔ `shamata-lichess-bot` (headless `shamata_lichess.exe`).
+
+## 8. Communicatiestijl met de Gebruiker (Begrijpelijk & Leerzaam)
+De gebruiker is geen schaakengine-programmeur en wil begrijpen wat er gebeurt en hoe de engine werkt om het vak gaandeweg te leren. Alle agents en specialisten houden zich daarom aan deze regels:
+- **Eerst gewoon Nederlands, dan pas het vaklabel:** Leg elke wijziging, bug of stap eerst kort uit in normale taal (*wat gebeurt er op het schaakbord of in de computer, welk onderdeel van de engine — zoals het geheugen, het vooruitrekenen, de klok of het neurale brein — raken we aan, en waarom helpt dit?*).
+- **Vakjargon direct vertalen:** Gebruik je een schaakengine-term of afkorting (zoals `TT`, `NMP`, `LMP`, `SEE`, `SIMD`, `PGO`, `SPRT`, `Ptnml`, `LLR`), leg er dan direct kort in één zin of tussen haakjes bij wat het betekent in de praktijk.
+- **Conclusie vóór kale cijfers:** Begin test- en meetuitslagen altijd met de praktische betekenis (*bijv. "hij won meer partijen, maakte nul fouten en had 9% minder rekenwerk nodig"*). Zet ruwe meetgetallen pas daarna overzichtelijk erbij als naslagwerk.
+- **Korte leerhaakjes:** Geef bij nieuwe concepten of beslissingen kort inzicht in het *hoe* en *waarom* (met een simpele schaak- of alledaagse vergelijking waar dat helpt), zonder langdradig te worden.

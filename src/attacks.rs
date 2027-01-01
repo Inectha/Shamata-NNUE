@@ -22,11 +22,11 @@ struct MagicTables {
     bishop_attacks: [Bitboard; BISHOP_TABLE_SIZE],
 }
 
-static MAGICS: OnceLock<Box<MagicTables>> = OnceLock::new();
+static MAGICS: OnceLock<&'static MagicTables> = OnceLock::new();
 
 #[inline(always)]
 fn tables() -> &'static MagicTables {
-    MAGICS.get_or_init(init_magic_tables)
+    MAGICS.get_or_init(|| Box::leak(init_magic_tables()))
 }
 
 /// Optional explicit warm-up (called once at engine startup so first move has zero init latency).
@@ -36,18 +36,26 @@ pub fn init_attacks() {
 
 #[inline(always)]
 pub fn rook_attacks(sq: u8, occ: Bitboard) -> Bitboard {
+    debug_assert!(sq < 64);
     let t = tables();
-    let e = &t.rook_entries[sq as usize];
-    let idx = (((occ & e.mask).wrapping_mul(e.magic)) >> e.shift) as usize;
-    t.rook_attacks[e.offset + idx]
+    // SAFETY: `sq < 64` is masked with `& 63`; `e.offset + idx` is bounded by `init_magic_tables`.
+    unsafe {
+        let e = t.rook_entries.get_unchecked((sq & 63) as usize);
+        let idx = (((occ & e.mask).wrapping_mul(e.magic)) >> e.shift) as usize;
+        *t.rook_attacks.get_unchecked(e.offset + idx)
+    }
 }
 
 #[inline(always)]
 pub fn bishop_attacks(sq: u8, occ: Bitboard) -> Bitboard {
+    debug_assert!(sq < 64);
     let t = tables();
-    let e = &t.bishop_entries[sq as usize];
-    let idx = (((occ & e.mask).wrapping_mul(e.magic)) >> e.shift) as usize;
-    t.bishop_attacks[e.offset + idx]
+    // SAFETY: `sq < 64` is masked with `& 63`; `e.offset + idx` is bounded by `init_magic_tables`.
+    unsafe {
+        let e = t.bishop_entries.get_unchecked((sq & 63) as usize);
+        let idx = (((occ & e.mask).wrapping_mul(e.magic)) >> e.shift) as usize;
+        *t.bishop_attacks.get_unchecked(e.offset + idx)
+    }
 }
 
 #[inline(always)]

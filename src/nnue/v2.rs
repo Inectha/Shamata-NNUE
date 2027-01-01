@@ -316,6 +316,7 @@ impl DirtyPerspV2 {
 struct EntryMetaV2 {
     bm: [(u8, bool); 2],
     dirty: [DirtyPerspV2; 2],
+    slot: [u8; 2],
     computed: [bool; 2],
 }
 
@@ -364,6 +365,7 @@ impl AccumulatorStackV2 {
             [EntryMetaV2 {
                 bm: [(0, false); 2],
                 dirty: [DirtyPerspV2::None; 2],
+                slot: [0, 0],
                 computed: [false; 2],
             }; ACC_STACK_SIZE],
         );
@@ -398,6 +400,7 @@ impl AccumulatorStackV2 {
             root_vals[p_idx] = f_entry.vals;
             root_meta.bm[p_idx] = (b_u8, mirror);
             root_meta.dirty[p_idx] = DirtyPerspV2::None;
+            root_meta.slot[p_idx] = 0;
             root_meta.computed[p_idx] = true;
         }
     }
@@ -491,18 +494,20 @@ impl AccumulatorStackV2 {
         let meta = &mut self.meta[next_ply];
         meta.bm = new_bm;
         meta.dirty = dirty;
+        meta.slot = [next_ply as u8; 2];
         meta.computed = [false; 2];
     }
 
-    /// Lazily records a null-move at `next_ply` (king buckets unchanged).
+    /// Lazily records a null-move at `next_ply` (king buckets unchanged, zero-copy alias).
     #[inline(always)]
     pub fn record_null_move(&mut self, next_ply: usize) {
         debug_assert!(next_ply > 0 && next_ply < ACC_STACK_SIZE);
-        let prev_bm = self.meta[next_ply - 1].bm;
+        let prev = self.meta[next_ply - 1];
         let meta = &mut self.meta[next_ply];
-        meta.bm = prev_bm;
+        meta.bm = prev.bm;
         meta.dirty = [DirtyPerspV2::None; 2];
-        meta.computed = [false; 2];
+        meta.slot = prev.slot;
+        meta.computed = prev.computed;
     }
 
     #[inline]
@@ -534,46 +539,59 @@ impl AccumulatorStackV2 {
             let f_entry = &mut self.finny.0[p_idx][f_idx];
             f_entry.refresh_xor(board, weights, persp, b, m);
             self.vals.0[ply][p_idx] = f_entry.vals;
+            self.meta[ply].slot[p_idx] = ply as u8;
             self.meta[ply].computed[p_idx] = true;
             return;
         }
 
         let fw = &weights.feature_weights;
         while anc < ply {
-            let (left, right) = self.vals.0.split_at_mut(anc + 1);
-            let parent_vals = &left[anc][p_idx];
-            let child_vals = &mut right[0][p_idx];
             let dirty = self.meta[anc + 1].dirty[p_idx];
-            dirty.apply(child_vals, parent_vals, fw);
-            self.meta[anc + 1].computed[p_idx] = true;
+            if dirty == DirtyPerspV2::None {
+                self.meta[anc + 1].slot[p_idx] = self.meta[anc].slot[p_idx];
+                self.meta[anc + 1].computed[p_idx] = true;
+            } else {
+                let src_slot = self.meta[anc].slot[p_idx] as usize;
+                let (left, right) = self.vals.0.split_at_mut(anc + 1);
+                let parent_vals = &left[src_slot][p_idx];
+                let child_vals = &mut right[0][p_idx];
+                dirty.apply(child_vals, parent_vals, fw);
+                self.meta[anc + 1].slot[p_idx] = (anc + 1) as u8;
+                self.meta[anc + 1].computed[p_idx] = true;
+            }
             anc += 1;
         }
     }
 
-    /// Materializes both perspectives and returns a borrowed slice `[white_acc, black_acc]`.
+    /// Materializes both perspectives and returns zero-copy borrowed accumulator slices `(white, black)`.
     #[inline]
     pub fn materialize_both(
         &mut self,
         ply: usize,
         board: &Board,
         weights: &NnueWeightsV2,
-    ) -> &[[i16; V2_HL]; 2] {
+    ) -> (&[i16; V2_HL], &[i16; V2_HL]) {
         self.materialize_perspective(ply, 0, Color::White, board, weights);
         self.materialize_perspective(ply, 1, Color::Black, board, weights);
-        &self.vals.0[ply]
+        let s0 = self.meta[ply].slot[0] as usize;
+        let s1 = self.meta[ply].slot[1] as usize;
+        (&self.vals.0[s0][0], &self.vals.0[s1][1])
     }
 
     /// Materializes both perspectives (if needed) and runs the `SHNN` v2 `SCReLU` forward pass.
     #[inline]
     pub fn evaluate(&mut self, ply: usize, board: &Board, weights: &NnueWeightsV2) -> i32 {
-        let stm_idx = board.side.index();
-        let ntm_idx = stm_idx ^ 1;
         let popcnt = board.all_occupied.count_ones();
         let out_b = output_bucket(popcnt);
-        let vals = self.materialize_both(ply, board, weights);
+        let (w_acc, b_acc) = self.materialize_both(ply, board, weights);
+        let (stm_acc, ntm_acc) = if board.side == Color::White {
+            (w_acc, b_acc)
+        } else {
+            (b_acc, w_acc)
+        };
         simd::forward_n::<V2_HL>(
-            &vals[stm_idx],
-            &vals[ntm_idx],
+            stm_acc,
+            ntm_acc,
             &weights.output_stm[out_b],
             &weights.output_ntm[out_b],
             weights.output_biases[out_b],
@@ -583,14 +601,17 @@ impl AccumulatorStackV2 {
     /// Evaluates using scalar reference pass (for parity tests).
     #[cfg(test)]
     pub fn evaluate_scalar(&mut self, ply: usize, board: &Board, weights: &NnueWeightsV2) -> i32 {
-        let stm_idx = board.side.index();
-        let ntm_idx = stm_idx ^ 1;
         let popcnt = board.all_occupied.count_ones();
         let out_b = output_bucket(popcnt);
-        let vals = self.materialize_both(ply, board, weights);
+        let (w_acc, b_acc) = self.materialize_both(ply, board, weights);
+        let (stm_acc, ntm_acc) = if board.side == Color::White {
+            (w_acc, b_acc)
+        } else {
+            (b_acc, w_acc)
+        };
         simd::forward_scalar_n::<V2_HL>(
-            &vals[stm_idx],
-            &vals[ntm_idx],
+            stm_acc,
+            ntm_acc,
             &weights.output_stm[out_b],
             &weights.output_ntm[out_b],
             weights.output_biases[out_b],

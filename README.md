@@ -5,8 +5,8 @@
 <h1 align="center">Shamata NNUE</h1>
 
 <p align="center">
-  <strong>See the best move — and the human move.</strong><br />
-  100% original Rust UCI chess engine with self-trained NNUE evaluation, practical HumanGM play &amp; native Lichess bot.
+  <strong>Dynamic, positional fighting chess · From-scratch Rust, self-taught NNUE · Human-aware &amp; explainable.</strong><br />
+  Standalone UCI &amp; Chess960 chess engine with practical HumanGM play &amp; native Lichess bot.
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
   <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/v/release/Inectha/Shamata-NNUE?include_prereleases&style=flat-square&label=Release&labelColor=2C2824&color=C99A5B" alt="Latest Release" /></a>
   <a href="https://github.com/Inectha/Shamata-NNUE/releases"><img src="https://img.shields.io/github/downloads/Inectha/Shamata-NNUE/total?style=flat-square&label=Downloads&labelColor=2C2824&color=8B6F47" alt="Total Downloads" /></a>
   <img src="https://img.shields.io/badge/Rust-2021%20Edition-8B6F47?style=flat-square&labelColor=2C2824&logo=rust&logoColor=FAF7F1" alt="Rust 2021" />
-  <img src="https://img.shields.io/badge/NNUE-gen13__v2%20%7C%20SHNN%20v2-C99A5B?style=flat-square&labelColor=2C2824" alt="NNUE gen13_v2 SHNN v2" />
+  <img src="https://img.shields.io/badge/NNUE-gen13__v2%20%7C%2058.37M%20RL-C99A5B?style=flat-square&labelColor=2C2824" alt="NNUE gen13_v2 SHNN v2" />
   <img src="https://img.shields.io/badge/Protocol-UCI-4E7A5B?style=flat-square&labelColor=2C2824" alt="UCI Protocol" />
   <a href="https://lichess.org/@/ShamataBot"><img src="https://img.shields.io/badge/Lichess-ShamataBot-4E7A5B?style=flat-square&labelColor=2C2824&logo=lichess&logoColor=FAF7F1" alt="ShamataBot on Lichess" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2C2824?style=flat-square&labelColor=2C2824&color=8B6F47" alt="License: GPL-3.0" /></a>
@@ -22,9 +22,24 @@
 
 ---
 
-**Shamata NNUE** is an original UCI chess engine written in **Rust**, combining CCRL-grade alpha-beta search and self-trained **SHNN v2 (`gen13_v2`)** NNUE evaluation with the practical **`HumanMode`** and **`SHAMATA_JSON`** broadcast telemetry layer inherited from the classical Shamata line (baseline: `shamata-0.20.0.exe`).
+**Shamata NNUE** is written from scratch in **Rust** (bootstrapped from our own classical HCE `0.20.0`, then 100% pure self-play RL from `gen11` onward — zero external engines or third-party weights).
 
-> **Just want to play, analyze games, or train openings?** Download **[Shamata](https://github.com/Inectha/Shamata-GUI)** — this engine is already bundled and ready to use out of the box. See also the **[v1.0.0 Product Hub](https://inectha.github.io/Shamata-NNUE/)**, or **challenge [`@ShamataBot`](https://lichess.org/@/ShamataBot) on Lichess** *(when online — see its live rating and game history anytime)*.
+> **Shamata stands on two clear pillars:**
+> 1. **The Engine (`v1.1.0` — Mature):** `+50.74 ± 34.65 Elo` over `v1.0.0` (`200g 2+0.02`, `LOS 99.83%`), `2.121M nps` (6-core AVX2 + LLVM-PGO, **`1.39×`** vs scalar), `0` crashes/forfeits/illegal moves.
+> 2. **Exploring Other Features (Active Work in Progress):** The human sparring, commentary, and GUI analysis layer (`HumanMode` / `SHAMATA_JSON v2` / **[Shamata Desktop Studio](https://github.com/Inectha/Shamata-GUI)**) is our **top priority after `v1.1.0`**.
+
+- **For Players:** Download **[Shamata Desktop Studio](https://github.com/Inectha/Shamata-GUI)**, explore the **[interactive highlight games (`v1.1.0` Product Hub)](https://inectha.github.io/Shamata-NNUE/#highlights)**, or challenge **[`@ShamataBot`](https://lichess.org/@/ShamataBot) on Lichess** *(runs locally, not 24/7)*.
+- **For Testers & Rating Lists:** Run with `HumanMode = false` (default) for pure deterministic tournament play. See **Verify It Yourself** below.
+
+> *"Shamata is an interesting chess engine project written in Rust. The original Shamata engine combines classical chess search techniques with additional features designed for practical chess analysis. Its development includes a special human-oriented mode intended to provide information about the practical difficulty of positions and moves. The project also explores tools for chess commentary and broadcast analysis, making it an unusual addition to the computer chess landscape."*
+> — [Chess Engines Diary — "A large pack of new chess engines (20 files)"](https://chessengines.blogspot.com/2026/12/a-large-pack-of-new-chess-engines-20_0126738624.html) (29 Dec 2026)
+
+### Hardware Honesty, Elo & Fighting-Chess Character
+
+- **One Home PC:** Every shard and training run comes from a single **6-core CPU + NVIDIA GTX 1660 SUPER**. The embedded 14.18 MB `gen13_v2` network was trained on **58.37M** pure-RL positions (`101.35M` total in-house corpus including `41.27M` archived `gen15` positions for an optional future `HL=1024` run). On this single GPU, `gen15_v2` (`81.08M`) gained `+13.0 Elo` at STC but slipped `-5.2 Elo` at LTC — honest capacity + pure-RL saturation on `HL=768`.
+- **Credibility Over Endless Elo Chasing:** An endless Elo arms race was never our goal; independent **CEDR or CCRL** testing is welcome as credible verification of an original engine, while our main energy moves back to human-aware chess tools after `v1.1.0`.
+- **Style on the Board:** Shamata evaluates **all phases via pure-RL NNUE** (8 material buckets + `damp_rule50` + optional Syzygy — not a hybrid HCE endgame). In the 24-game `3'+3"` match vs `Berserk 4.5.1` (`3339` CCRL ref — opponent reference only, not an official Shamata rating), it showed sharp, intuitive attacking middlegames and gritty defense (`8.0/24 = 33.33%`, `+5 =6 -13`, `-120.41 ± 70.21 Elo`, `24/24 normal`, `0` forfeits), while trailing by **`-5.97 ply`** in non-mate technical search depth (`-5.96 ply` move `45+`; raw incl. early mate stops: `-11.61 / -15.24 ply`).
+- **Separate Live Lichess Archive (`v1.0.0`):** [`@ShamataBot vs BOT duchessAI`](https://lichess.org/yee5ZvFv) *(played earlier on `v1.0.0`, `10T`, `1024 MB Hash`, Polyglot + Syzygy, `Objective` mode — kept separate from `v1.1.0` benchmarks)*.
 
 It runs two complementary modes on top of a single high-speed search core:
 
@@ -76,7 +91,7 @@ Shamata NNUE implements a clean, documented binary contract between training and
 | **Activation** | `SCReLU` (clipped squared ReLU) |
 | **Quantization** | `QA = 255`, `QB = 64`, `OUT_WEIGHT_MAX = 127`, `EVAL_SCALE = 400` |
 | **Incremental Updates** | Ply-indexed `AccumulatorStackV2` inside `Searcher` with lazy `DirtyPiece` updates & 48-slot `FinnyEntry` caches (zero NNUE state in `Board`) |
-| **Inference Backends** | Overflow-proof **AVX2** (default, **1.22×** faster) & bit-identical **Scalar** fallback (`--features scalar-nnue`) |
+| **Inference Backends** | Overflow-proof **`SSE4.1`**, **`AVX2`**, **`AVX-512BW`** (opt-in), **`ARM64 NEON`** &amp; bit-identical **Scalar** fallback (`--features scalar-nnue`; **`1.39×`** with `v1.1.0` AVX2 + LLVM-PGO on 6-core) |
 | **Training Pipeline** | Multi-threaded Rust `datagen` + GPU trainer (`tools/train_gpu.py --arch v2`) and pure-Rust `train_nnue` reference |
 
 ---
@@ -114,6 +129,20 @@ All matches are recorded in [`Docs/SPRT_LOG.md`](Docs/SPRT_LOG.md). Key mileston
 | **`1.0.0`** (CCRL `40/15` std) | `0.5.0` | `40/15` | 40 | **`+98.07 ± 79.77`** | **`LOS 99.5%`** | **CCRL Precheck (`0` forfeits/illegal)** |
 | **`1.0.0`** (CCRL `40/15` FRC) | `0.5.0` | `40/15` | 20 | **`+126.97 ± 85.04`** | **`LOS 100.0%`** | **Undefeated FRC (`+7 =13 -0`)** |
 | **`1.0.0`** (CCRL `40/4` HCE) | `shamata-0.20.0.exe` | `40/240` | 2 | **`2.0 / 2.0`** | **`100%`** | **Authentic `40/4` (`0` forfeits)** |
+| **`1.1.0` (`E2.1` PGO)** | **`1.0.0` GA** | `2+0.02` | 200 | **`+50.74 ± 34.65`** | **`LOS 99.83%`** | **H2H Pass (`200/200 normal`, `0` `d=1 +M>=2`)** |
+| **`1.1.0` (`E2.2` `40/15`)** | `1.0.0` GA | `40/15` | 40 | **`+52.51 ± 71.14`** | **`LOS 93.20%`** | **TC Stability Pass (`40/40 normal`)** |
+| **`1.1.0-4T`** (`Hash=64`) | `1.1.0-1T` | `3+0.03` | 40 | **`+190.85 ± 65.54`** | **`LOS 100.0%`** | **Lazy SMP `75.00%` (`+23 =14 -3`)** |
+| **`1.1.0` (`3'+3"` CEDR)** | `Berserk 4.5.1` (`3339` CCRL ref) | `180+3` | 24 | **`-120.41 ± 70.21`** | `LOS 0.01%` | **`8.0/24` (`24/24 normal`, `0` forfeits; non-mate gap `-5.97 ply`)** |
+
+### Verify It Yourself
+
+```powershell
+# Reproducible v1.1.0 node signature (exact 1,565,385 nodes on depth 9)
+.\shamata.exe bench 9 1
+
+# Verify UCI handshake, capabilities banner & Clear Hash
+"uci`nisready`nquit" | .\shamata.exe
+```
 
 ### Canonical 32-FEN Benchmark (`bench 9 1`, Release Build)
 
@@ -132,6 +161,7 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 | **`0.3.0`** | **`<embedded>` `gen13_v2.nnue` (AVX2)** | **`1,966,376`** | **`1,126`** | **`1,746,337`** | **`SHNN` v2 (`-19.9%` nodes), `damp_rule50`, Material-WDL, `SHAMATA_JSON 2.0`, `1.26×` vs scalar, `88/88` tests** |
 | **`0.5.0`** | **`<embedded>` `gen13_v2.nnue` (AVX2)** | **`1,966,376`** | **`1,162`** | **`1,692,234`** | **`DynamicContempt`, `Swindle`, Clock-Shark, `BookPersonality`, `UCI_Chess960`, `107/107` tests** |
 | **`1.0.0`** | **`<embedded>` `gen13_v2.nnue` (AVX2)** | **`1,656,929`** | **`1,189`** | **`1,393,548`** | **Multi-arch SIMD + SPSA (`-15.7%` nodes, idle `963 ms`/`1.72M`), `1.36×` vs scalar (`1,023k`), `bench 11 4` `3.95M nps`, `SHNN v3` runtime + streaming trainer** |
+| **`1.1.0` (GA)** | **`<embedded>` `gen13_v2.nnue` (AVX2 + LLVM-PGO)** | **`1,565,385`** | **`738`** | **`2,121,117`** | **6-core median (`+22.3%` vs `1.0.0-base`), `1.39×` vs scalar (`1,527k`), `bench 11 4` `7.28M nps` (`+84.6%`)** |
 
 ---
 
@@ -139,18 +169,19 @@ Full history in [`Docs/BENCHMARKS.md`](Docs/BENCHMARKS.md):
 
 | Option | Type | Default | Range / Values | Description |
 | :--- | :---: | :---: | :---: | :--- |
-| `Hash` | `spin` | `64` | `1 – 2048` | Transposition table size in MB |
+| `Hash` | `spin` | `64` | `1 – 16384` | Transposition table size in MB |
+| `Clear Hash` | `button` | — | — | Clear the transposition table immediately |
 | `Threads` | `spin` | `1` | `1 – 64` | Lazy SMP search threads |
 | `MultiPV` | `spin` | `1` | `1 – 10` | Number of principal variations |
 | `Ponder` | `check` | `true` | `true / false` | Enable pondering support |
-| `EvalFile` | `string` | `<embedded>` | Path or `<embedded>` | External `.nnue` network file (`SHNN` v1/v2) |
+| `EvalFile` | `string` | `<embedded>` | Path or `<embedded>` | External `.nnue` network file (`SHNN` v1/v2/v3) |
 | `OwnBook` | `check` | `false` | `true / false` | Use Polyglot opening book |
 | `BookFile` | `string` | `books/gm2001.bin` | File path | Path to Polyglot `.bin` book |
 | `SyzygyPath` | `string` | `syzygy` | Directory path | Path to 3/4/5-piece Syzygy tablebases |
 | `TelemetryLog` | `string` | `<empty>` | Path or `<empty>` | Optional log path (keep `<empty>` for lock-free SPRT) |
 | `UCI_ShowWDL` | `check` | `false` | `true / false` | Emit NNUE-calibrated `wdl` in UCI `info` |
 | `UCI_LimitStrength` | `check` | `false` | `true / false` | Enable Elo limiting (`UCI_Elo`) |
-| `UCI_Elo` | `spin` | `2000` | `800 – 3000` | Target playing strength when limited |
+| `UCI_Elo` | `spin` | `2000` | `800 – 3400` | Target playing strength when limited |
 | `HumanMode` | `check` | `false` | `true / false` | Enable practical GM tie-breaks & human odds |
 | `BroadcastJson` | `check` | `false` | `true / false` | Emit structured `SHAMATA_JSON` telemetry packets |
 | `Style` | `combo` | `Balanced` | `Balanced`, `Attack`, `Defense`, `Practical` | Playing style bias in `HumanMode` |
