@@ -78,6 +78,9 @@ Pre-built binaries are published automatically on the **[Releases](https://githu
 4. By default `EvalFile = <embedded>` uses the compile-time embedded **`gen13_v2.nnue`** (`58.37M` multi-gen RL dataset, `SHNN` v2 `HalfKAv2-hm`) network, so the engine plays at full strength immediately out of the box with no external files required. Point `EvalFile` to any compatible `SHNN` v1/v2 `.nnue` network to experiment with alternate nets.
 5. *(Optional)* Enable `OwnBook = true` with `BookFile` pointing to a Polyglot `.bin` book, and point `SyzygyPath` to your 3/4/5-piece `.rtbw`/`.rtbz` tablebase directory.
 
+> **New in [Shamata Desktop Studio v3.3.0](https://github.com/Inectha/Shamata-GUI/releases/latest) — Built-In Engine Testing & Tournament Studio:**
+> Run **1v1 (Pentanomial SPRT)**, **Gauntlet**, or **Round-Robin** tournaments directly in the GUI with **CEDR (`3'+3"`, `3'+1"`)**, **CCRL (`40/4`, `40/15`, `40/40`)**, **FIDE multi-stage**, and **Custom** clocks, paired **Polyglot `.bin` books** (selectable in-tab) or **EPD/PGN suites**, equalized `Threads 1–32` & `Hash 32–8192 MB`, `Clear Hash` / `Ponder` / Draw & Resign adjudication, live **`N×N` CED-style crosstables with Bradley-Terry ΔElo**, and 1-click **Copy CED Markdown**, `.PGN`, and pure-white `.PDF` reports — all alongside live **Move Story** analysis.
+
 ---
 
 ## 100% Original &amp; Reproducible
