@@ -180,17 +180,7 @@ jobs:
             archive: "tar.gz"
             check_avx512: false
             use_pgo: false
-          - label: macos-arm64-neon
-            os: macos-14
-            target: aarch64-apple-darwin
-            rustflags: "-C target-cpu=apple-m1"
-            features: ""
-            artifact_suffix: "macOS-arm64-neon"
-            ext: ""
-            build_lichess: false
-            archive: "tar.gz"
-            check_avx512: false
-            use_pgo: false
+          # macOS ARM64 (Apple Silicon NEON) is built & attached by .github/workflows/release-macos.yml (macos-15) so macOS runner queues never block Windows/Linux release publishing.
 
     steps:
       - name: Checkout repository
